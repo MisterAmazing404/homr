@@ -324,7 +324,9 @@ def build_measures(
         groups,
         nominators,
         state.nominator,
-        pickup_allowed=not (inherited_length is not None and not _starts_with_time_signature(groups)),
+        # a page that inherits a time signature continues the score, even when it prints the signature again at its top: only
+        # the first page of a score can start with a pickup bar
+        pickup_allowed=inherited_length is None,
     )
     time_signature_no = 0
     measures: list[ET.Element] = []

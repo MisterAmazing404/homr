@@ -143,6 +143,17 @@ class PadShortBarTest(unittest.TestCase):
         self.assertEqual(_lengths(xml), [3, 3, 3, 3])
         self.assertEqual(_rests(xml.findall("part/measure")[0]), ["quarter"])
 
+    def test_a_later_page_that_prints_the_time_signature_again_is_still_not_a_pickup(self) -> None:
+        # Carol of the Bells page 2: the page prints its 3/4 at the top, but it continues the score, so a lone half rest is a short bar
+        xml = generate_xml(
+            XmlGeneratorArguments(image_positions=False),
+            [_page([_quarters(2), _quarters(3), _quarters(3), _quarters(3)])],
+            "",
+            [("3", "4")],
+        )
+        self.assertEqual(_lengths(xml), [3, 3, 3, 3])
+        self.assertEqual(_rests(xml.findall("part/measure")[0]), ["quarter"])
+
     def test_full_bars_get_nothing(self) -> None:
         xml = generate_xml(
             XmlGeneratorArguments(image_positions=False),
