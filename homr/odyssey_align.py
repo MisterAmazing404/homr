@@ -6,6 +6,7 @@ barlines exactly, but doesn't know which token they belong to. Both sequences ru
 right, so we align them (edit distance) and take the detected position for matched symbols.
 """
 
+import bisect
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -209,14 +210,65 @@ class OdysseyContext:
         barline.odyssey_system = left.odyssey_system
         barline.odyssey_part = left.odyssey_part
         barline.odyssey_half = 0
-        if not free:
-            return
-        j = min(free, key=lambda k: abs(geometry.bars[k] - middle))
-        barline.image_coordinates = (geometry.bars[j], geometry.line_ys[2])
-        barline.odyssey_box = geometry.bar_boxes[j]
+        if free:
+            j = min(free, key=lambda k: abs(geometry.bars[k] - middle))
+            x, box = geometry.bars[j], geometry.bar_boxes[j]
+        else:
+            # Owner (2026-12-02): the detector can miss a printed barline (one a hairpin ends at);
+            # the page still shows it, so look for the line itself between the two notes.
+            found = self._ink_barline(geometry, low, high, taken)
+            if found is None:
+                return
+            x, box = found
+            at = bisect.bisect(geometry.bars, x)
+            geometry.bars.insert(at, x)
+            geometry.bar_boxes.insert(at, box)
+        barline.image_coordinates = (x, geometry.line_ys[2])
+        barline.odyssey_box = box
         barline.snapped = True
         barline.odyssey_id = f"{geometry.id}.split{len(self.symbols)}"
         self.symbols[barline.odyssey_id] = barline
+
+    def _ink_barline(
+        self, geometry: StaffGeometry, low: float, high: float, taken: set[float], near: float | None = None
+    ) -> tuple[float, Box] | None:
+        """
+        The printed barline between x `low` and `high` on a staff: a column of ink running the
+        whole height of the staff, clear of the notes at both ends (their stems also run along
+        the staff, but beside their heads) and of any barline already taken.
+        """
+        ink = self.ink
+        if ink is None:
+            return None
+        u = geometry.unit
+        top, bottom = int(round(geometry.line_ys[0])), int(round(geometry.line_ys[-1]))
+        first = max(int(low + 0.9 * u), 0)
+        last = min(int(high - 0.9 * u), ink.shape[1] - 1)
+        if bottom <= top or last <= first or top < 0 or bottom >= ink.shape[0]:
+            return None
+        band = ink[top : bottom + 1, first : last + 1]
+        # a column of the line is ink in all but a few of its rows (a slightly tilted scan loses
+        # the odd row at the ends); a wider neighbour column makes up for a one-pixel tilt
+        coverage = (band | np.roll(band, 1, axis=1) | np.roll(band, -1, axis=1)).mean(axis=0)
+        columns = np.flatnonzero(coverage >= 0.93)
+        runs: list[tuple[int, int]] = []
+        for column in columns:
+            if runs and column - runs[-1][1] <= 1:
+                runs[-1] = (runs[-1][0], int(column))
+            else:
+                runs.append((int(column), int(column)))
+        middle = (low + high) / 2 if near is None else near
+        best: tuple[float, Box] | None = None
+        for start, end in runs:
+            if end - start + 1 > 1.2 * u:  # a block of ink (not a line)
+                continue
+            x = first + (start + end) / 2 + 0.5
+            if any(abs(x - t) <= 0.75 * u for t in taken):
+                continue
+            if best is None or abs(x - middle) < abs(best[0] - middle):
+                width = float(end - start + 1)
+                best = (x, (x - width / 2, float(top), width, float(bottom - top)))
+        return best
 
     def annotate(
         self,
@@ -346,6 +398,41 @@ class OdysseyContext:
             bars[i].image_coordinates = (geometry.bars[j], y)
             bars[i].odyssey_box = geometry.bar_boxes[j]
             bars[i].snapped = True
+        self._snap_bars_by_ink(symbols, bars, geometry)
+
+    def _snap_bars_by_ink(
+        self, symbols: list[EncodedSymbol], bars: list[EncodedSymbol], geometry: StaffGeometry
+    ) -> None:
+        """
+        Owner (2026-12-02): a barline the model read but the detector missed (Carol of the Bells
+        p.3: a hairpin ends at it) is looked for in the scan itself, between the notes either side
+        of the place the model gave it, so it sits on the printed line instead of beside a note.
+        """
+        u = geometry.unit
+        placed = [
+            s.image_coordinates[0]
+            for s in symbols
+            if s.snapped and s.image_coordinates is not None and not s.rhythm.startswith(("clef", "key", "time"))
+        ]
+        for bar in bars:
+            if bar.snapped or bar.image_coordinates is None:
+                continue
+            guess = bar.image_coordinates[0]
+            others = sorted(x for x in placed if abs(x - guess) > 0.9 * u)
+            left = max([x for x in others if x < guess], default=guess - 6 * u)
+            right = min([x for x in others if x > guess], default=guess + 6 * u)
+            low, high = max(left, guess - 6 * u), min(right, guess + 6 * u)
+            taken = {x for x in geometry.bars}
+            found = self._ink_barline(geometry, low, high, taken, near=guess)
+            if found is None:
+                continue
+            x, box = found
+            at = bisect.bisect(geometry.bars, x)
+            geometry.bars.insert(at, x)
+            geometry.bar_boxes.insert(at, box)
+            bar.image_coordinates = (x, geometry.line_ys[2])
+            bar.odyssey_box = box
+            bar.snapped = True
 
     def _snap_rests(self, symbols: list[EncodedSymbol], geometry: StaffGeometry) -> None:
         """

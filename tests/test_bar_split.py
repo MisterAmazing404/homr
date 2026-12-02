@@ -167,12 +167,12 @@ class SplitBarlineSnapTest(unittest.TestCase):
     """The added barline takes the place of the barline the page shows between its notes, if one is free."""
 
     @staticmethod
-    def _setup(bars: list[float]):  # noqa: ANN205
+    def _setup(bars: list[float], page=None):  # noqa: ANN001, ANN205
         import numpy as np  # noqa: PLC0415
 
         from homr.odyssey_align import OdysseyContext, StaffGeometry  # noqa: PLC0415
 
-        context = OdysseyContext([], np.zeros((10, 10), dtype=np.uint8))
+        context = OdysseyContext([], np.full((300, 1000), 255, dtype=np.uint8) if page is None else page)
         geometry = StaffGeometry(
             system=0, part=0, half=0, line_ys=[100.0, 110.0, 120.0, 130.0, 140.0], x_min=0.0, x_max=1000.0,
             unit=10.0, bars=bars, bar_boxes=[(x - 1, 100.0, 2.0, 40.0) for x in bars], id="0.0.0",
@@ -207,3 +207,59 @@ class SplitBarlineSnapTest(unittest.TestCase):
         barline = E("barline")
         context.place_split_barline(barline, [left], [right])
         self.assertFalse(barline.snapped)
+
+    @staticmethod
+    def _page(lines_at: list[int]):  # noqa: ANN205
+        """A white page with the five staff lines (rows 100..140) and a full-height line at each x in `lines_at`."""
+        import numpy as np  # noqa: PLC0415
+
+        page = np.full((300, 1000), 255, dtype=np.uint8)
+        for y in (100, 110, 120, 130, 140):
+            page[y, :] = 0
+        for x in lines_at:
+            page[100:141, x - 1 : x + 2] = 0
+        return page
+
+    def test_it_finds_the_printed_barline_the_detector_missed(self) -> None:
+        # Carol of the Bells p.3: a hairpin ends at the barline and the detector saw none there
+        context, left, right = self._setup([100.0, 900.0], self._page([480]))
+        barline = E("barline")
+        context.place_split_barline(barline, [left], [right])
+        self.assertTrue(barline.snapped)
+        self.assertAlmostEqual(barline.image_coordinates[0], 480.5, delta=1.5)
+        self.assertIn(barline.odyssey_id, context.symbols)
+        self.assertIn(barline.image_coordinates[0], context.geometry[0].bars)
+
+    def test_a_stem_beside_a_note_is_not_taken_for_a_barline(self) -> None:
+        # a stem the height of the staff right beside the left note (x 400): not a barline
+        context, left, right = self._setup([100.0, 900.0], self._page([405]))
+        barline = E("barline")
+        context.place_split_barline(barline, [left], [right])
+        self.assertFalse(barline.snapped)
+
+    def test_it_takes_the_line_nearest_the_middle_when_two_are_there(self) -> None:
+        context, left, right = self._setup([100.0, 900.0], self._page([450, 520]))
+        barline = E("barline")
+        context.place_split_barline(barline, [left], [right])
+        self.assertAlmostEqual(barline.image_coordinates[0], 520.5, delta=1.5)
+
+    def test_a_barline_the_model_read_is_moved_onto_the_printed_line(self) -> None:
+        # Carol of the Bells p.3 (snippet 1796204859617): the model read the barline but gave it a place
+        # beside a note (x 440); the detector missed it, the page shows it at 480
+        context, left, right = self._setup([100.0, 900.0], self._page([480]))
+        left.snapped = right.snapped = True
+        barline = E("barline")
+        barline.image_coordinates = (440.0, 120.0)
+        geometry = context.geometry[0]
+        context._snap_bars_by_ink([left, barline, right], [barline], geometry)
+        self.assertTrue(barline.snapped)
+        self.assertAlmostEqual(barline.image_coordinates[0], 480.5, delta=1.5)
+
+    def test_a_model_barline_with_no_line_near_it_stays_where_it_was(self) -> None:
+        context, left, right = self._setup([100.0, 900.0], self._page([]))
+        left.snapped = right.snapped = True
+        barline = E("barline")
+        barline.image_coordinates = (440.0, 120.0)
+        context._snap_bars_by_ink([left, barline, right], [barline], context.geometry[0])
+        self.assertFalse(barline.snapped)
+        self.assertEqual(barline.image_coordinates[0], 440.0)
