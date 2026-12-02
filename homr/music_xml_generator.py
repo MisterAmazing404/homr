@@ -312,12 +312,12 @@ def build_measures(
         rest_measures = 0
 
     groups = split_mixed_chords(add_tuplet_start_stop(group_into_chords(voice)))
-    division, nominators = find_division_and_time_signature_nominators(groups)
+    inherited_length = _time_signature_length(inherited_time)
+    division, nominators = find_division_and_time_signature_nominators(groups, inherited_length)
     state = ConversionState(division, nominators[0], args.image_positions)
     # Without a printed time signature at its start, a page continues in the previous
     # page's one: the model reads only the beat type, so an estimate from the measure
     # lengths can't tell 2/2 from 4/4, and would bring a time change at every page.
-    inherited_length = _time_signature_length(inherited_time)
     if inherited_length is not None and not _starts_with_time_signature(groups):
         state.nominator = inherited_length
     else:
@@ -1500,14 +1500,21 @@ def find_common_division(durations: list[Fraction]) -> int:
 
 def find_division_and_time_signature_nominators(
     voice: list[SymbolChord],
+    inherited_length: Fraction | None = None,
 ) -> tuple[int, list[Fraction]]:
     """
     Returns the division and one measure length per time signature, estimated from the
     measures up to the next time signature. Measures before the first one count towards it.
+
+    A multi-measure rest has no measure length to estimate from. A time signature that only
+    covers multi-measure rests keeps the meter in force before it (the one before it on this
+    page, else `inherited_length`, the previous page's) instead of taking the next time
+    signature's; only when nothing precedes it does it take the next one's.
     """
     durations = [Fraction(1, 4)]
     duration_in_measure = Fraction(0)
     segments: list[list[Fraction]] = [[]]
+    rest_only_segments: set[int] = set()   # segments that hold a multi-measure rest
     has_time_signature = False
     # Measure lengths are taken the way build_measures lays the groups out, so that
     # voices which overlap (e.g. a melody over chords) aren't counted one after another
@@ -1533,7 +1540,10 @@ def find_division_and_time_signature_nominators(
                     if frac > Fraction(0):
                         durations.append(frac)
                         timed.append(frac)
-            if timed and not (len(chord.symbols) == 1 and chord.symbols[0].rhythm.endswith("m")):
+            if len(chord.symbols) == 1 and chord.symbols[0].rhythm.endswith("m"):
+                if chord.symbols[0].rhythm.startswith(("note", "rest")):
+                    rest_only_segments.add(len(segments) - 1)
+            elif timed:
                 clock.wait_for_voices(chord)
                 end = clock.time + max(timed)
                 clock.advance(chord)
@@ -1547,7 +1557,8 @@ def find_division_and_time_signature_nominators(
         return find_common_division(durations), [Fraction(1)] * len(segments)
 
     # A time signature without measures after it, e.g. a courtesy one at the end of a
-    # system, belongs to the measures of the next one
+    # system, belongs to the measures of the next one. One that holds a multi-measure rest
+    # keeps the meter before it.
     nominators: list[Fraction] = []
     following: Fraction = np.median(all_measures)  # type: ignore
     for segment in reversed(segments):
@@ -1555,6 +1566,12 @@ def find_division_and_time_signature_nominators(
             following = np.median(segment)  # type: ignore
         nominators.append(following)
     nominators.reverse()
+    previous: Fraction | None = inherited_length
+    for index, segment in enumerate(segments):
+        if segment:
+            previous = nominators[index]
+        elif index in rest_only_segments and previous is not None:
+            nominators[index] = previous
 
     return find_common_division(durations), nominators
 
