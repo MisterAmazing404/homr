@@ -177,7 +177,12 @@ def run_page(
         slots=slots,
         slot_is_grandstaff=tuple(slot_is_grandstaff) if slots is not None and slot_is_grandstaff else None,
     )
-    xml = generate_xml(XmlGeneratorArguments(False, None, None, image_positions=False), voices, "", inherited_times)
+    xml = generate_xml(
+        XmlGeneratorArguments(False, None, None, image_positions=False, on_bar_split=context.place_split_barline),
+        voices,
+        "",
+        inherited_times,
+    )
     page.debug.clean_debug_files_from_previous_runs()
     from homr.music_xml_generator import last_time_signatures  # noqa: PLC0415
 

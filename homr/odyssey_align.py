@@ -175,6 +175,49 @@ class OdysseyContext:
         self.page = page
         self.ink = image < 128 if image is not None else None
 
+    def place_split_barline(
+        self, barline: EncodedSymbol, before: list[EncodedSymbol], after: list[EncodedSymbol]
+    ) -> None:
+        """
+        Gives a barline the generator added (it cut a bar the model made of two) the place of the
+        barline the page shows between the notes around it, if one is there and no other barline
+        took it. Without one the bar has no scanned place, as a bar the image shows no line for.
+        """
+        if not before or not after:
+            return
+        left, right = before[0], after[0]
+        if left.image_coordinates is None or right.image_coordinates is None:
+            return
+        if left.odyssey_system is None or left.odyssey_part is None:
+            return
+        geometry_id = f"{left.odyssey_system}.{left.odyssey_part}.0"
+        geometry = next((g for g in self.geometry if g.id == geometry_id), None)
+        if geometry is None:
+            return
+        low, high = left.image_coordinates[0], right.image_coordinates[0]
+        taken = {
+            round(s.image_coordinates[0], 1)
+            for s in self.symbols.values()
+            if "barline" in s.rhythm and s.snapped and s.image_coordinates is not None
+            and s.odyssey_system == left.odyssey_system and s.odyssey_part == left.odyssey_part
+        }
+        middle = (low + high) / 2
+        free = [
+            j for j, x in enumerate(geometry.bars)
+            if low < x < high and round(x, 1) not in taken
+        ]
+        barline.odyssey_system = left.odyssey_system
+        barline.odyssey_part = left.odyssey_part
+        barline.odyssey_half = 0
+        if not free:
+            return
+        j = min(free, key=lambda k: abs(geometry.bars[k] - middle))
+        barline.image_coordinates = (geometry.bars[j], geometry.line_ys[2])
+        barline.odyssey_box = geometry.bar_boxes[j]
+        barline.snapped = True
+        barline.odyssey_id = f"{geometry.id}.split{len(self.symbols)}"
+        self.symbols[barline.odyssey_id] = barline
+
     def annotate(
         self,
         symbols: list[EncodedSymbol],

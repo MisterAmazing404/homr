@@ -112,10 +112,15 @@ class XmlGeneratorArguments:
         metronome: int | None = None,
         tempo: int | None = None,
         image_positions: bool = True,
+        on_bar_split: Callable[[EncodedSymbol, list[EncodedSymbol], list[EncodedSymbol]], None]
+        | None = None,
     ):
         # Write each note's position on the input image as a comment. Odyssey reads the
         # positions from its payload instead (homr.odyssey_payload) and turns this off.
         self.image_positions = image_positions
+        # Called with each barline added by split_overfull_measures and the symbols just before
+        # and after it, so a caller that knows where the page's barlines are can place it.
+        self.on_bar_split = on_bar_split
         self.large_page = large_page
         self.metronome = metronome
         self.tempo = tempo
@@ -312,6 +317,9 @@ def build_measures(
         state.nominator = inherited_length
     else:
         inherited_time = None
+    # Owner (2026-12-02): a bar can never be longer than its time signature allows. The model
+    # sometimes skips a barline (two identical bars in a row), which made one bar of two.
+    groups = split_overfull_measures(groups, nominators, state.nominator, args.on_bar_split)
     time_signature_no = 0
     measures: list[ET.Element] = []
     current_measure = ET.Element("measure", number=str(measure_number))
@@ -485,6 +493,94 @@ def _starts_with_time_signature(groups: list[SymbolChord]) -> bool:
         if rhythm.startswith(("note", "rest", "measureRest")) or group.is_barline():
             return False
     return False
+
+
+def split_overfull_measures(
+    groups: list[SymbolChord],
+    nominators: list[Fraction],
+    start_nominator: Fraction,
+    on_split: Callable[[EncodedSymbol, list[EncodedSymbol], list[EncodedSymbol]], None] | None = None,
+) -> list[SymbolChord]:
+    """
+    Puts back a barline the model skipped. A measure that is exactly two (three, ...) times as
+    long as its time signature, and has a point where every voice is free after exactly one
+    (two, ...) time signature lengths, is cut there. Anything else is left alone: a bar that
+    is merely longer or shorter than the meter may be a real bar, or have a misread note, and
+    cutting it would be a guess.
+    """
+    result: list[SymbolChord] = []
+    measure: list[SymbolChord] = []
+    nominator = start_nominator
+    time_signature_no = 0
+
+    def flush() -> None:
+        result.extend(_split_measure(measure, nominator, on_split))
+        measure.clear()
+
+    for group in groups:
+        if group.is_barline():
+            flush()
+            result.append(group)
+            continue
+        first = group.symbols[0] if group.symbols else None
+        if first is not None and first.rhythm.startswith("timeSignature"):
+            flush()
+            nominator = nominators[min(time_signature_no, len(nominators) - 1)]
+            time_signature_no += 1
+        measure.append(group)
+    flush()
+    return result
+
+
+def _is_multi_rest(group: SymbolChord) -> bool:
+    return len(group.symbols) == 1 and group.symbols[0].rhythm.endswith("m")
+
+
+def _is_grace_only(group: SymbolChord) -> bool:
+    notes = [s for s in group.symbols if s.rhythm.startswith(("note", "rest"))]
+    return len(notes) > 0 and all(s.get_duration().fraction == 0 for s in notes)
+
+
+def _split_measure(
+    groups: list[SymbolChord],
+    nominator: Fraction,
+    on_split: Callable[[EncodedSymbol, list[EncodedSymbol], list[EncodedSymbol]], None] | None,
+) -> list[SymbolChord]:
+    if nominator <= 0 or not groups:
+        return list(groups)
+    clock = GroupClock()
+    starts: dict[int, tuple[Fraction, bool]] = {}  # group -> (when it starts, every voice free)
+    total = Fraction(0)
+    for index, group in enumerate(groups):
+        timed = clock._timed(group)  # noqa: SLF001
+        if not timed or _is_multi_rest(group):
+            continue
+        clock.wait_for_voices(group)
+        starts[index] = (clock.time, not clock.sounding)
+        total = max(total, clock.time + max(s.get_duration().fraction for s in timed))
+        clock.advance(group)
+    count = total / nominator
+    if count.denominator != 1 or count < 2:
+        return list(groups)
+    cuts: list[int] = []
+    for k in range(1, int(count)):
+        boundary = nominator * k
+        at = [i for i, (time, free) in starts.items() if time == boundary and free]
+        if len(at) != 1:
+            return list(groups)
+        cut = at[0]
+        while cut > 0 and _is_grace_only(groups[cut - 1]):  # graces belong to the note after them
+            cut -= 1
+        cuts.append(cut)
+    result = list(groups)
+    for cut in sorted(cuts, reverse=True):
+        barline = EncodedSymbol("barline")
+        before = [s for g in reversed(result[:cut]) for s in g.symbols if s.rhythm.startswith(("note", "rest"))][:1]
+        after = [s for g in result[cut:] for s in g.symbols if s.rhythm.startswith(("note", "rest"))][:1]
+        if on_split is not None:
+            on_split(barline, before, after)
+        result.insert(cut, SymbolChord([barline]))
+    return result
 
 
 class GroupClock:
