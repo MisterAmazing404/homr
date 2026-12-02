@@ -71,19 +71,30 @@ class DataLoader:
         return to_decoder_branches(tokens)
 
     def __getitem__(self, idx: int) -> Any:
+        n = len(self.corpus_list)
+        if n == 0:
+            raise IndexError("Dataset is empty")
         entry = self.corpus_list[idx]
-        cache_path = os.path.join(self.cache_dir, f"{idx}.png") if self.cache_dir else None
         img = None
-        if cache_path and os.path.exists(cache_path):
-            img = cv2.imread(cache_path, cv2.IMREAD_GRAYSCALE)
-        if img is None:
-            img = self._prepare_image(idx)
+        for offset in range(n):
+            candidate_idx = (idx + offset) % n
+            entry = self.corpus_list[candidate_idx]
+            cache_path = (
+                os.path.join(self.cache_dir, f"{candidate_idx}.png") if self.cache_dir else None
+            )
+            if cache_path and os.path.exists(cache_path):
+                img = cv2.imread(cache_path, cv2.IMREAD_GRAYSCALE)
             if img is None:
-                return self.__getitem__((idx + 1) % len(self))
-            if cache_path:
-                tmp_path = f"{cache_path}.{os.getpid()}.png"
-                cv2.imwrite(tmp_path, img)
-                os.replace(tmp_path, cache_path)
+                img = self._prepare_image(candidate_idx)
+                if img is None:
+                    continue
+                if cache_path:
+                    tmp_path = f"{cache_path}.{os.getpid()}.png"
+                    cv2.imwrite(tmp_path, img)
+                    os.replace(tmp_path, cache_path)
+            break
+        if img is None:
+            raise RuntimeError("All dataset images failed to load")
 
         sample_img = ndarray_to_tensor(img)
         sample_img = pad_to_3_dims(sample_img)

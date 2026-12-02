@@ -56,6 +56,7 @@ class ScoreTransformerWrapper(nn.Module):
         self.attention_width = config.max_width // config.patch_size
         self.attention_height = config.max_height // config.patch_size
         self.patch_size = config.patch_size
+        self.decoder_depth = config.decoder_depth
 
         self.attn_layers = attn_layers
         self.post_emb_norm = nn.LayerNorm(dim)
@@ -113,7 +114,9 @@ class ScoreTransformerWrapper(nn.Module):
             x = self.post_emb_norm(x)
 
             if return_center_of_attention:
-                x, hiddens = self.attn_layers(x, mask=mask, return_hiddens=True, **kwargs)
+                x, hiddens = self.attn_layers(
+                    x, mask=mask, return_hiddens=True, context=context, **kwargs
+                )
                 attention = self.get_center_of_attention(hiddens.attn_intermediates)
             else:
                 x = self.attn_layers(x, mask=mask, return_hiddens=False, context=context, **kwargs)
@@ -151,7 +154,7 @@ class ScoreTransformerWrapper(nn.Module):
 
             # reconstruct x_transformers LayerIntermediates from the input_cache
             inters = []
-            for i in range(0, 32, 2):
+            for i in range(0, self.decoder_depth * 4, 2):
                 inters.append(Intermediates(cached_kv=(cache[i], cache[i + 1])))
 
             cache_input = LayerIntermediates(attn_intermediates=inters, cache_length=cache_len)
@@ -172,7 +175,7 @@ class ScoreTransformerWrapper(nn.Module):
                 attention = self.get_center_of_attention(attn_inters)
             else:
                 attention = None
-            for i in range(16):  # 16x2
+            for i in range(self.decoder_depth * 2):
                 k, v = attn_inters[i].cached_kv
                 cache_out.append(k)
                 cache_out.append(v)
@@ -264,7 +267,7 @@ class ScoreDecoder(nn.Module):
         for index, rhythm_symbol in enumerate(config.rhythm_vocab.keys()):
             if has_rhythm_symbol_a_position(rhythm_symbol):
                 note_mask[index] = 1
-        self.note_mask = nn.Parameter(note_mask)
+        self.register_buffer("note_mask", note_mask)
 
         # Weight the actual lift tokens (so neither nonote nor null) higher
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -302,7 +305,7 @@ class ScoreDecoder(nn.Module):
 
         symbols: list[EncodedSymbol] = []
 
-        cache = init_cache(0, self.device)[0]
+        cache = init_cache(0, self.device, self.config.decoder_depth)[0]
 
         for step in range(self.max_seq_len):
             x_lift = out_lift[:, -1:]
@@ -581,12 +584,13 @@ class ScoreDecoder(nn.Module):
 def init_cache(
     cache_len: int,
     device: torch.device,
+    decoder_depth: int = 8,
 ) -> tuple[list[torch.Tensor], list[str], list[str], dict[str, dict[int, str]], int]:
     cache = []
     input_names = []
     output_names = []
     dynamic = {}
-    for i in range(32):
+    for i in range(decoder_depth * 4):
         cache.append(torch.zeros((1, 8, cache_len, 64), dtype=torch.float32).to(device))
         input_names.append(f"cache_in{i}")
         output_names.append(f"cache_out{i}")
@@ -616,5 +620,5 @@ def get_score_wrapper(config: Config, attn_flash: bool = True) -> ScoreTransform
 
 def detokenize(tokens: torch.Tensor, vocab: Any) -> list[str]:
     toks = [vocab[tok.item()] for tok in tokens]
-    toks = [t for t in toks if t not in ("[BOS]", "[EOS]", "[PAD]")]
+    toks = [t for t in toks if t not in ("BOS", "EOS", "PAD", "[BOS]", "[EOS]", "[PAD]")]
     return toks

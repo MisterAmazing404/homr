@@ -204,7 +204,9 @@ def get_training_augmentation() -> Any:
         AddGrayGradient(alpha=0.7, direction="vertical", p=0.5),
         AddGrayGradient(alpha=0.7, direction="horizontal", p=0.5),
         # Removed horizontal flip - sheet music shouldn't be flipped
-        A.ShiftScaleRotate(scale_limit=0.5, rotate_limit=0, shift_limit=0.1, p=1, border_mode=0),
+        A.ShiftScaleRotate(
+            scale_limit=0.5, rotate_limit=0, shift_limit=0.1, p=1, border_mode=0, fill=255
+        ),
         # Simulate faded ink and low contrast (like faded staff lines in your image)
         A.RandomBrightnessContrast(
             brightness_limit=0.4,
@@ -303,7 +305,7 @@ def train_segnet(visualize: bool = False) -> None:
 
     validation_dataset = D2DenseDataset(val_images, augmentation=None)
 
-    train_loader = DataLoader(train_dataset, batch_size=32, shuffle=False, num_workers=6)
+    train_loader = DataLoader(train_dataset, batch_size=32, shuffle=True, num_workers=6)
     validation_loader = DataLoader(validation_dataset, batch_size=32, shuffle=False, num_workers=6)
 
     model = create_segnet()

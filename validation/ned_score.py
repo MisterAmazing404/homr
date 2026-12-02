@@ -10,7 +10,6 @@ Public API: compute_ned, NedResult, TokenEvent
 
 import contextlib
 import copy
-import difflib
 import io
 import itertools
 import os
@@ -229,7 +228,7 @@ def _split_grand_staff_part(part: ET.Element) -> list[ET.Element]:
                 continue  # timing reset between staves; not needed in split parts
 
             if tag == "note":
-                s = _staff_num(child) - 1
+                s = (_staff_num(child) or 1) - 1
                 if 0 <= s < 2:
                     split[s][-1].append(child)
                 continue
@@ -532,34 +531,59 @@ def _make_event(
     )
 
 
+def _levenshtein_opcodes(
+    expected: Sequence[EncodedSymbol], actual: Sequence[EncodedSymbol]
+) -> list[tuple[str, int, int]]:
+    """Optimal Levenshtein alignment opcodes matching editdistance.eval cost."""
+    n, m = len(expected), len(actual)
+    dp = [[0] * (m + 1) for _ in range(n + 1)]
+    for i in range(1, n + 1):
+        dp[i][0] = i
+    for j in range(1, m + 1):
+        dp[0][j] = j
+    for i in range(1, n + 1):
+        ei = expected[i - 1]
+        row = dp[i]
+        prev = dp[i - 1]
+        for j in range(1, m + 1):
+            cost = 0 if ei == actual[j - 1] else 1
+            best = prev[j - 1] + cost
+            if prev[j] + 1 < best:
+                best = prev[j] + 1
+            if row[j - 1] + 1 < best:
+                best = row[j - 1] + 1
+            row[j] = best
+
+    ops: list[tuple[str, int, int]] = []
+    i, j = n, m
+    while i > 0 or j > 0:
+        if i > 0 and j > 0:
+            cost = 0 if expected[i - 1] == actual[j - 1] else 1
+            if dp[i][j] == dp[i - 1][j - 1] + cost:
+                ops.append(("match" if cost == 0 else "substitute", i - 1, j - 1))
+                i -= 1
+                j -= 1
+                continue
+        if i > 0 and dp[i][j] == dp[i - 1][j] + 1:
+            ops.append(("delete", i - 1, -1))
+            i -= 1
+        else:
+            ops.append(("insert", -1, j - 1))
+            j -= 1
+    ops.reverse()
+    return ops
+
+
 def _alignment_events(
     expected: list[EncodedSymbol],
     actual: list[EncodedSymbol],
     staff: str,
 ) -> list[TokenEvent]:
-    matcher = difflib.SequenceMatcher(None, expected, actual, autojunk=False)
     events: list[TokenEvent] = []
-
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag == "equal":
-            for k in range(i2 - i1):
-                events.append(_make_event(staff, "match", expected[i1 + k], actual[j1 + k]))
-        elif tag == "delete":
-            for k in range(i2 - i1):
-                events.append(_make_event(staff, "delete", expected[i1 + k], None))
-        elif tag == "insert":
-            for k in range(j2 - j1):
-                events.append(_make_event(staff, "insert", None, actual[j1 + k]))
-        elif tag == "replace":
-            n_exp = i2 - i1
-            n_act = j2 - j1
-            n_sub = min(n_exp, n_act)
-            for k in range(n_sub):
-                events.append(_make_event(staff, "substitute", expected[i1 + k], actual[j1 + k]))
-            for k in range(n_sub, n_exp):
-                events.append(_make_event(staff, "delete", expected[i1 + k], None))
-            for k in range(n_sub, n_act):
-                events.append(_make_event(staff, "insert", None, actual[j1 + k]))
+    for event_type, i, j in _levenshtein_opcodes(expected, actual):
+        exp = expected[i] if i >= 0 else None
+        act = actual[j] if j >= 0 else None
+        events.append(_make_event(staff, event_type, exp, act))
     return events
 
 

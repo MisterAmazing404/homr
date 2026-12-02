@@ -575,12 +575,24 @@ class TokensPart:
         return self.tuplets.get_tuplet_factor(note, position)
 
 
+_ACCIDENTAL_LIFTS = {
+    "sharp": "#",
+    "flat": "b",
+    "natural": "N",
+    "double-sharp": "##",
+    "sharp-sharp": "##",
+    "flat-flat": "bb",
+    "double-flat": "bb",
+}
+
+
 def _lift_from_pitch_or_accidental(pitch: ET.Element, note: ET.Element) -> str:
     # explicit courtesy accidental overrides calculated
     accs = _children(note, "accidental")
     if accs:
         v = _text(accs[0])
-        return {"sharp": "#", "flat": "b", "natural": "N"}.get(v, empty)
+        if v in _ACCIDENTAL_LIFTS:
+            return _ACCIDENTAL_LIFTS[v]
     alter = _child(pitch, "alter")
     if alter is None:
         return empty
@@ -697,13 +709,17 @@ def _collect_articulation(note: ET.Element, part: TokensPart, staff: int) -> tup
             articulations.append("fermata")
         if child.tag == _ORNAMENTS_TAG and not invisible:
             for o in list(child):
-                o_tag = _xml_name_to_camel(o.tag)
-                nm = o_tag[0].lower() + o_tag[1:]
-                if nm in ARTIC_MAPPING:
-                    if ARTIC_MAPPING[nm]:
-                        articulations.append(ARTIC_MAPPING[nm])
+                if o.tag == "tremolo":
+                    tremolo_type = str(o.get("type", ""))
+                    part.tremolo = tremolo_type == "start"
                 else:
-                    articulations.append(nm)
+                    o_tag = _xml_name_to_camel(o.tag)
+                    nm = o_tag[0].lower() + o_tag[1:]
+                    if nm in ARTIC_MAPPING:
+                        if ARTIC_MAPPING[nm]:
+                            articulations.append(ARTIC_MAPPING[nm])
+                    else:
+                        articulations.append(nm)
         if child.tag == "tuplet":
             # Tuplets are handled by TupletState
             pass
