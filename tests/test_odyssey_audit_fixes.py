@@ -180,10 +180,13 @@ class TestOdysseyAuditFixes(unittest.TestCase):
         self.assertEqual(len(grace_notes), 1)
         self.assertEqual(grace_notes[0].findtext("type"), "eighth")
 
-        # Measure 3 is the second bar of the 2-bar rest; lower staff must have voice 5
-        m3 = xml.findall(".//measure")[2]
+        # Owner (2026-12-02): the multi-bar rest is one bar, no count (made by hand after the scan);
+        # the lower staff of a grand staff has voice 5 in it
+        measures = xml.findall(".//measure")
+        self.assertIsNone(xml.find(".//multiple-rest"))
+        m2 = measures[1]
         staff2_voices = [
-            n.findtext("voice") for n in m3.findall("note") if n.findtext("staff") == "2"
+            n.findtext("voice") for n in m2.findall("note") if n.findtext("staff") == "2"
         ]
         self.assertEqual(staff2_voices, ["5"])
 

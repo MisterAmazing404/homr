@@ -343,7 +343,12 @@ barline . . . . ."""
 
         self.assertEqual(_times(xml), [("3", "4")])
 
-    def test_multi_measure_rest_is_written_as_that_many_measures(self) -> None:
+    def test_multi_measure_rest_is_written_as_one_plain_bar(self) -> None:
+        """Owner (2026-12-02): a multi-bar rest is made by hand after the scan, never by the reader.
+
+        The scan has one bar for the printed rest. It is written as one bar holding a whole-bar rest,
+        with no count and no <measure-style>, so the bars match the scan and each is as long as its meter.
+        """
         rest_then_note = """clef_G2 . . . . upper
 keySignature_0 . . . . .
 timeSignature/4 . . . . .
@@ -355,16 +360,12 @@ barline . . . . ."""
         xml = generate_xml(XmlGeneratorArguments(), [tokens], "")
 
         measures = xml.findall("part/measure")
-        self.assertEqual(len(measures), 4)
-        self.assertEqual(measures[0].findtext("attributes/measure-style/multiple-rest"), "3")
-        for measure in measures[:3]:
-            self.assertIsNotNone(measure.find("note/rest"))
-        self.assertEqual(_pitch(_notes(measures[3])[0]), "C")
-
-        parsed = music_xml_string_to_tokens(ET.tostring(xml, encoding="unicode"))[0]
-        rhythms = [s.rhythm for measure in parsed for s in measure]
-        self.assertIn("rest_3m", rhythms)
-        self.assertIn("note_1", rhythms)
+        self.assertEqual(len(measures), 2)
+        self.assertIsNone(xml.find(".//measure-style"))
+        self.assertIsNone(xml.find(".//multiple-rest"))
+        self.assertEqual(len(measures[0].findall("note")), 1)
+        self.assertEqual(measures[0].find("note/rest").get("measure"), "yes")
+        self.assertEqual(_pitch(_notes(measures[1])[0]), "C")
 
     def test_time_signature_is_computed_if_none_was_recognized(self) -> None:
         no_time_signature = """clef_G2 . . . . upper

@@ -282,8 +282,6 @@ def build_measures(
 ) -> list[ET.Element]:
     clock = GroupClock()
     measure_number = 1
-    # Measures a multi-measure rest still covers after the current one
-    rest_measures = 0
 
     def measure_rests(measure: ET.Element) -> None:
         positions = ["upper", "lower"] if has_two_staves else ["upper"]
@@ -298,17 +296,10 @@ def build_measures(
         return measures[-1] if measures else None
 
     def close_current_measure() -> None:
-        nonlocal clock, measure_number, rest_measures
+        nonlocal clock, measure_number
         rebalance_measure_voices(current_measure)
         measures.append(current_measure)
         clock = GroupClock()
-        # MusicXML writes a multi-measure rest as that many measures
-        for _ in range(rest_measures):
-            measure_number += 1
-            measure = ET.Element("measure", number=str(measure_number))
-            measure_rests(measure)
-            measures.append(measure)
-        rest_measures = 0
 
     groups = split_mixed_chords(add_tuplet_start_stop(group_into_chords(voice)))
     inherited_length = _time_signature_length(inherited_time)
@@ -341,11 +332,11 @@ def build_measures(
         attributes = None
         if rhythm.startswith(("note", "rest")):
             if len(group.symbols) == 1 and rhythm.endswith("m"):
-                attributes = build_or_get_attributes(current_measure, last_attributes)
-                duration = build_multi_measure_rest(symbol, attributes)
-                if duration > 0:
-                    measure_rests(current_measure)
-                    rest_measures = duration - 1
+                # Owner (2026-12-02): a printed multi-bar rest is ONE bar here, a plain whole-bar rest,
+                # with no count and no <measure-style>. It is made into a multi-bar rest by hand after
+                # the scan (Odyssey: Option+M). Written as N measures it no longer matched the scan's
+                # bars (the rests were crammed into one overfull bar and Sibelius asked to rewrite bars).
+                measure_rests(current_measure)
             else:
                 staff_positions = group.into_positions()
                 gap = clock.wait_for_voices(group)
@@ -1384,17 +1375,6 @@ def build_image_position(xml: ET.Element, symbol: EncodedSymbol) -> None:
         return
     x, y = symbol.image_coordinates
     xml.append(ET.Comment(f" imgpos: {round(x)}, {round(y)} "))
-
-
-def build_multi_measure_rest(symbol: EncodedSymbol, attributes: ET.Element) -> int:
-    """Returns the number of measures of the rest, 0 if the measure already has one."""
-    if attributes.find("measure-style") is not None:
-        eprint("Measure already has a multi rest")
-        return 0
-    duration = int(symbol.rhythm.split("_")[1].replace("m", ""))
-    style = ET.SubElement(attributes, "measure-style")
-    ET.SubElement(style, "multiple-rest").text = str(duration)
-    return duration
 
 
 def build_measure_rest(symbol: EncodedSymbol, state: ConversionState) -> ET.Element:
