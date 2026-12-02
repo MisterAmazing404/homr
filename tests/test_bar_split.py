@@ -86,6 +86,72 @@ if __name__ == "__main__":
     unittest.main()
 
 
+def _page_no_time(bars: list[list[E]]) -> list[E]:
+    symbols = [E("clef_G2", position="upper"), E("keySignature_0")]
+    for bar in bars:
+        symbols.extend(bar)
+        symbols.append(E("barline"))
+    return symbols
+
+
+def _rests(measure: ET.Element) -> list[str]:
+    return [n.findtext("type") or "" for n in measure.findall("note") if n.find("rest") is not None]
+
+
+class PadShortBarTest(unittest.TestCase):
+    """A bar can never be shorter than its time signature: it is filled with rests (Odyssey, 2026-12-02)."""
+
+    def test_a_short_bar_gets_a_rest_at_its_end(self) -> None:
+        xml = generate_xml(
+            XmlGeneratorArguments(image_positions=False),
+            [_page([_quarters(3), _quarters(3), _quarters(2), _quarters(3), _quarters(3)])],
+            "",
+        )
+        self.assertEqual(_lengths(xml), [3, 3, 3, 3, 3])
+        measure = xml.findall("part/measure")[2]
+        self.assertEqual(_rests(measure), ["quarter"])
+        self.assertEqual(measure.findall("note")[-1].find("rest") is not None, True)
+
+    def test_an_odd_gap_is_filled_with_more_than_one_rest(self) -> None:
+        # 2 quarters + an eighth = 2.5 quarters: an eighth rest, not a quarter
+        short = [*_quarters(2), E("note_8", "C5", "_", "_", "_", "upper")]
+        xml = generate_xml(
+            XmlGeneratorArguments(image_positions=False),
+            [_page([_quarters(3), _quarters(3), short, _quarters(3), _quarters(3)])],
+            "",
+        )
+        self.assertEqual(_lengths(xml), [3, 3, 3, 3, 3])
+        self.assertEqual(_rests(xml.findall("part/measure")[2]), ["eighth"])
+
+    def test_the_first_bar_may_be_a_pickup(self) -> None:
+        xml = generate_xml(
+            XmlGeneratorArguments(image_positions=False),
+            [_page([_quarters(1), _quarters(3), _quarters(3), _quarters(3), _quarters(3)])],
+            "",
+        )
+        self.assertEqual(_lengths(xml)[0], 1)
+        self.assertEqual(_rests(xml.findall("part/measure")[0]), [])
+
+    def test_a_short_first_bar_on_a_later_page_is_not_a_pickup(self) -> None:
+        # the page continues the score in 3/4: its first bar is part of it, so it is filled
+        xml = generate_xml(
+            XmlGeneratorArguments(image_positions=False),
+            [_page_no_time([_quarters(2), _quarters(3), _quarters(3), _quarters(3)])],
+            "",
+            [("3", "4")],
+        )
+        self.assertEqual(_lengths(xml), [3, 3, 3, 3])
+        self.assertEqual(_rests(xml.findall("part/measure")[0]), ["quarter"])
+
+    def test_full_bars_get_nothing(self) -> None:
+        xml = generate_xml(
+            XmlGeneratorArguments(image_positions=False),
+            [_page([_quarters(3), _quarters(3), _quarters(3)])],
+            "",
+        )
+        self.assertEqual(sum(len(_rests(m)) for m in xml.findall("part/measure")), 0)
+
+
 class SplitBarlineSnapTest(unittest.TestCase):
     """The added barline takes the place of the barline the page shows between its notes, if one is free."""
 

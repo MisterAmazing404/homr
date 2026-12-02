@@ -320,6 +320,12 @@ def build_measures(
     # Owner (2026-12-02): a bar can never be longer than its time signature allows. The model
     # sometimes skips a barline (two identical bars in a row), which made one bar of two.
     groups = split_overfull_measures(groups, nominators, state.nominator, args.on_bar_split)
+    groups = pad_short_measures(
+        groups,
+        nominators,
+        state.nominator,
+        pickup_allowed=not (inherited_length is not None and not _starts_with_time_signature(groups)),
+    )
     time_signature_no = 0
     measures: list[ET.Element] = []
     current_measure = ET.Element("measure", number=str(measure_number))
@@ -495,6 +501,43 @@ def _starts_with_time_signature(groups: list[SymbolChord]) -> bool:
     return False
 
 
+def _map_measures(
+    groups: list[SymbolChord],
+    nominators: list[Fraction],
+    start_nominator: Fraction,
+    change: Callable[[list[SymbolChord], Fraction, bool], list[SymbolChord]],
+) -> list[SymbolChord]:
+    """Applies `change(groups of a measure, its time signature length, is it the first)` to every measure."""
+    result: list[SymbolChord] = []
+    measure: list[SymbolChord] = []
+    nominator = start_nominator
+    time_signature_no = 0
+    first = True
+
+    def flush() -> None:
+        nonlocal first
+        if any(not g.is_barline() and GroupClock._timed(g) for g in measure):  # noqa: SLF001
+            result.extend(change(measure, nominator, first))
+            first = False
+        else:
+            result.extend(measure)
+        measure.clear()
+
+    for group in groups:
+        if group.is_barline():
+            flush()
+            result.append(group)
+            continue
+        head = group.symbols[0] if group.symbols else None
+        if head is not None and head.rhythm.startswith("timeSignature"):
+            flush()
+            nominator = nominators[min(time_signature_no, len(nominators) - 1)]
+            time_signature_no += 1
+        measure.append(group)
+    flush()
+    return result
+
+
 def split_overfull_measures(
     groups: list[SymbolChord],
     nominators: list[Fraction],
@@ -505,31 +548,78 @@ def split_overfull_measures(
     Puts back a barline the model skipped. A measure that is exactly two (three, ...) times as
     long as its time signature, and has a point where every voice is free after exactly one
     (two, ...) time signature lengths, is cut there. Anything else is left alone: a bar that
-    is merely longer or shorter than the meter may be a real bar, or have a misread note, and
-    cutting it would be a guess.
+    is merely longer than the meter may be a real bar, or have a misread note, and cutting it
+    would be a guess.
     """
-    result: list[SymbolChord] = []
-    measure: list[SymbolChord] = []
-    nominator = start_nominator
-    time_signature_no = 0
+    return _map_measures(
+        groups,
+        nominators,
+        start_nominator,
+        lambda measure, nominator, _first: _split_measure(measure, nominator, on_split),
+    )
 
-    def flush() -> None:
-        result.extend(_split_measure(measure, nominator, on_split))
-        measure.clear()
 
-    for group in groups:
-        if group.is_barline():
-            flush()
-            result.append(group)
-            continue
-        first = group.symbols[0] if group.symbols else None
-        if first is not None and first.rhythm.startswith("timeSignature"):
-            flush()
-            nominator = nominators[min(time_signature_no, len(nominators) - 1)]
-            time_signature_no += 1
-        measure.append(group)
-    flush()
-    return result
+_REST_VALUES = [
+    (Fraction(1, base) * dots, f"{base}{'.' * count}")
+    for base in (1, 2, 4, 8, 16, 32, 64)
+    for count, dots in ((0, Fraction(1)), (1, Fraction(3, 2)), (2, Fraction(7, 4)))
+]
+
+
+def _rest_tokens(length: Fraction) -> list[str]:
+    """The rests that make `length` (a fraction of a whole note), longest first; [] if nothing fits."""
+    tokens: list[str] = []
+    for _ in range(8):
+        if length <= 0:
+            break
+        fitting = [(value, kern) for value, kern in _REST_VALUES if value <= length]
+        if not fitting:
+            break
+        value, kern = max(fitting)
+        tokens.append(f"rest_{kern}")
+        length -= value
+    return tokens if length == 0 else []
+
+
+def pad_short_measures(
+    groups: list[SymbolChord],
+    nominators: list[Fraction],
+    start_nominator: Fraction,
+    pickup_allowed: bool,
+) -> list[SymbolChord]:
+    """
+    Owner (2026-12-02): a bar can never be shorter than its time signature. A bar that is
+    short (a note the model missed, or a barline it added) is filled with rests at its end,
+    in the voices that were the longest in it. The first bar of a part's first page may be a
+    pickup and is left as it is.
+    """
+
+    def pad(measure: list[SymbolChord], nominator: Fraction, first: bool) -> list[SymbolChord]:
+        if (first and pickup_allowed) or nominator <= 0:
+            return measure
+        clock = GroupClock()
+        total = Fraction(0)
+        for group in measure:
+            timed = GroupClock._timed(group)  # noqa: SLF001
+            if not timed or _is_multi_rest(group):
+                continue
+            clock.wait_for_voices(group)
+            total = max(total, clock.time + max(s.get_duration().fraction for s in timed))
+            clock.advance(group)
+        if total <= 0 or total >= nominator:
+            return measure
+        positions = sorted(p for p, free in clock.voice_free.items() if free == total)
+        tokens = _rest_tokens(nominator - total)
+        if not positions or not tokens:
+            return measure
+        fill = [
+            SymbolChord([EncodedSymbol(token, "_", "_", "_", "_", position) for position in positions])
+            for token in tokens
+        ]
+        # before the end of the measure: after the last group that is not a barline
+        return [*measure, *fill]
+
+    return _map_measures(groups, nominators, start_nominator, pad)
 
 
 def _is_multi_rest(group: SymbolChord) -> bool:
