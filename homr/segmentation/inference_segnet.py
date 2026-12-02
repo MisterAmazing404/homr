@@ -139,8 +139,14 @@ def extract_patch(image: NDArray, y: int, x: int, win_size: int) -> NDArray:
 def merge_patches(
     patches: list[NDArray], image_shape: tuple[int, int], win_size: int, step_size: int
 ) -> NDArray:
-    reconstructed = np.zeros(image_shape, dtype=np.float32)
-    weight = np.zeros(image_shape, dtype=np.float32)
+    is_logits = patches[0].ndim == 3
+    if is_logits:
+        num_classes = patches[0].shape[0]
+        reconstructed = np.zeros((num_classes, *image_shape), dtype=np.float32)
+        weight = np.zeros((1, *image_shape), dtype=np.float32)
+    else:
+        reconstructed = np.zeros(image_shape, dtype=np.float32)
+        weight = np.zeros(image_shape, dtype=np.float32)
 
     idx = 0
     for iy in range(0, image_shape[0], step_size):
@@ -157,8 +163,12 @@ def merge_patches(
             ph = y1 - y0
             pw = x1 - x0
 
-            reconstructed[y0:y1, x0:x1] += patch[:ph, :pw]
-            weight[y0:y1, x0:x1] += 1
+            if is_logits:
+                reconstructed[:, y0:y1, x0:x1] += patch[:, :ph, :pw]
+                weight[:, y0:y1, x0:x1] += 1
+            else:
+                reconstructed[y0:y1, x0:x1] += patch[:ph, :pw]
+                weight[y0:y1, x0:x1] += 1
             idx += 1
 
     # Avoid division by zero
@@ -210,19 +220,20 @@ def inference(
             if len(batch) == batch_size:
                 batch_out = _segnet_inference.run(np.stack(batch, axis=0))
                 for out in batch_out:
-                    data.append(np.argmax(out, axis=0))
+                    data.append(out)
                 batch.clear()
 
     if batch:
         batch_out = _segnet_inference.run(np.stack(batch, axis=0))
         for out in batch_out:
-            data.append(np.argmax(out, axis=0))
+            data.append(out)
 
     eprint(f"Segnet Inference time: {perf_counter() - t0}; batch_size {batch_size}")
 
-    merged = merge_patches(
+    merged_logits = merge_patches(
         data, (int(image_org.shape[0]), int(image_org.shape[1])), win_size, step_size
     )
+    merged = np.argmax(merged_logits, axis=0)
 
     stems_rests = (merged == 1).astype(np.uint8)
     notehead = (merged == 2).astype(np.uint8)
@@ -291,7 +302,8 @@ def extract(
                 f.write((file_hash + "\n").encode())
                 f.write((segmentation_version + "\n").encode())
 
-    original_image = cv2.resize(original_image, (staff.shape[1], staff.shape[0]))
+    if original_image.shape[:2] != staff.shape[:2]:
+        original_image = cv2.resize(original_image, (staff.shape[1], staff.shape[0]))
 
     return ExtractResult(
         img_path, original_image, staff, symbols, stems_rests, notehead, clefs_keys

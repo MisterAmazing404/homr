@@ -2,12 +2,10 @@
 
 import math
 import xml.etree.ElementTree as ET
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from fractions import Fraction
-
-import numpy as np
 
 from homr import constants
 from homr.odyssey_boxes import box_field
@@ -21,6 +19,7 @@ from homr.transformer.vocabulary import (
     nonote,
     octaves_of_clef,
     octaves_of_shift,
+    prior_power_of_two,
     sort_token_chords,
     split_slur_and_beam,
     transpose_octaves,
@@ -470,7 +469,7 @@ def build_measures(
         if inherited_time is not None:
             beats_text, beat_type = inherited_time
         else:
-            beats_text, beat_type = str(max(int(state.nominator * 4), 1)), "4"
+            beats_text, beat_type = str(max(round(state.nominator * 4), 1)), "4"
         ET.SubElement(time_el, "beats").text = beats_text
         ET.SubElement(time_el, "beat-type").text = beat_type
     return measures
@@ -1138,8 +1137,12 @@ def _notations(note: ET.Element) -> ET.Element:
 def build_clef(model_clef: EncodedSymbol, attributes: ET.Element) -> None:
     sign_and_line = model_clef.rhythm.split("_")[1]
     clef = ET.SubElement(attributes, "clef", number=str(get_staff(model_clef)))
-    ET.SubElement(clef, "sign").text = sign_and_line[0]
-    ET.SubElement(clef, "line").text = sign_and_line[1]
+    if sign_and_line.startswith("TAB"):
+        ET.SubElement(clef, "sign").text = "TAB"
+        ET.SubElement(clef, "line").text = sign_and_line[3:] or "5"
+    else:
+        ET.SubElement(clef, "sign").text = sign_and_line[0]
+        ET.SubElement(clef, "line").text = sign_and_line[1]
     octaves = octaves_of_clef(model_clef.rhythm)
     if octaves != 0:
         ET.SubElement(clef, "clef-octave-change").text = str(octaves)
@@ -1150,7 +1153,7 @@ def build_time_signature(
 ) -> None:
     time = ET.SubElement(attributes, "time")
     denominator = model_time_signature.rhythm.split("/")[1]
-    beats = max(int(state.nominator * int(denominator)), 1)
+    beats = max(round(state.nominator * int(denominator)), 1)
     ET.SubElement(time, "beats").text = str(beats)
     ET.SubElement(time, "beat-type").text = denominator
     state.beats = beats
@@ -1224,7 +1227,7 @@ def build_articulations(
             elif articulation == "accentStrong":
                 xml_articulations.append(ET.Element("strong-accent"))
             elif articulation == "mordent":
-                xml_articulations.append(ET.Element("mordent"))
+                xml_ornaments.append(ET.Element("mordent"))
             elif articulation == "staccato":
                 xml_articulations.append(ET.Element("staccato"))
             elif articulation == "staccatissimo":
@@ -1240,7 +1243,7 @@ def build_articulations(
             elif articulation == "breathMark":
                 xml_articulations.append(ET.Element("breath-mark"))
             elif articulation == "turn":
-                xml_ornaments.append(ET.Element("inverted-turn"))
+                xml_ornaments.append(ET.Element("turn"))
             elif articulation == "caesura":
                 xml_articulations.append(ET.Element("caesura"))
             elif articulation == "doit":
@@ -1254,7 +1257,7 @@ def build_articulations(
             elif articulation == "tieStop":
                 ET.SubElement(notation, "tied", type="stop")
             else:
-                raise ValueError("Unsupported articulation " + articulation)
+                eprint("WARNING Unsupported articulation", articulation)
 
     for mark in tuplet_mark.split("_"):
         if mark:
@@ -1327,7 +1330,10 @@ def build_note_or_rest(
 
     if "G" in model_note.rhythm:
         base_duration = model_duration.kern
-        ET.SubElement(note, "type").text = DURATION_NAMES[base_duration]
+        type_name = DURATION_NAMES.get(base_duration) or DURATION_NAMES.get(
+            prior_power_of_two(base_duration), "16th"
+        )
+        ET.SubElement(note, "type").text = type_name
     elif model_duration.fraction.numerator > 0:
         base_duration = 1 if model_duration.kern == 0 else model_duration.kern
         ET.SubElement(note, "duration").text = str(
@@ -1335,7 +1341,7 @@ def build_note_or_rest(
         )
         ET.SubElement(note, "type").text = DURATION_NAMES[base_duration]
     else:
-        ET.SubElement(note, "duration").text = str(state.beats)
+        ET.SubElement(note, "duration").text = str(max(1, int(state.nominator * state.division)))
         ET.SubElement(note, "type").text = DURATION_NAMES[0]
 
     for _ in range(model_duration.dots):
@@ -1397,8 +1403,9 @@ def build_measure_rest(symbol: EncodedSymbol, state: ConversionState) -> ET.Elem
     ET.SubElement(note, "rest", measure="yes")
     duration = max(1, int(state.nominator * state.division))
     ET.SubElement(note, "duration").text = str(duration)
-    ET.SubElement(note, "voice").text = "1"
-    ET.SubElement(note, "staff").text = str(get_staff(symbol))
+    staff_num = get_staff(symbol)
+    ET.SubElement(note, "voice").text = str(get_xml_voice(staff_num, 0))
+    ET.SubElement(note, "staff").text = str(staff_num)
     return note
 
 
@@ -1560,10 +1567,10 @@ def find_division_and_time_signature_nominators(
     # system, belongs to the measures of the next one. One that holds a multi-measure rest
     # keeps the meter before it.
     nominators: list[Fraction] = []
-    following: Fraction = np.median(all_measures)  # type: ignore
+    following: Fraction = _pick_measure_length(all_measures)
     for segment in reversed(segments):
         if segment:
-            following = np.median(segment)  # type: ignore
+            following = _pick_measure_length(segment)
         nominators.append(following)
     nominators.reverse()
     previous: Fraction | None = inherited_length
@@ -1574,6 +1581,14 @@ def find_division_and_time_signature_nominators(
             nominators[index] = previous
 
     return find_common_division(durations), nominators
+
+
+def _pick_measure_length(durations: list[Fraction]) -> Fraction:
+    """Most frequent observed measure duration (median of ties, never an invented half-step)."""
+    counts = Counter(durations)
+    max_count = max(counts.values())
+    top = sorted(duration for duration, count in counts.items() if count == max_count)
+    return top[len(top) // 2]
 
 
 _BEFORE_NOTES_ORDER = ["clef", "keySignature", "timeSignature"]
@@ -1589,7 +1604,7 @@ def _split_mixed_chord(symbols: list[EncodedSymbol]) -> list[list[EncodedSymbol]
     the order they have at the start of a line), barlines and repeats after them.
     """
     notes = [s for s in symbols if s.rhythm.startswith(("note", "rest"))]
-    if not notes or len(notes) == len(symbols):
+    if len(notes) == len(symbols) or len(symbols) <= 1:
         return [symbols]
     others = [s for s in symbols if not s.rhythm.startswith(("note", "rest"))]
     after = [s for s in others if "barline" in s.rhythm or "repeat" in s.rhythm]
@@ -1599,7 +1614,11 @@ def _split_mixed_chord(symbols: list[EncodedSymbol]) -> list[list[EncodedSymbol]
             before[s.rhythm.split("_")[0].split("/")[0]].append(s)
     rank = {kind: i for i, kind in enumerate(_BEFORE_NOTES_ORDER)}
     ordered = sorted(before, key=lambda kind: rank.get(kind, len(rank)))
-    return [*(before[kind] for kind in ordered), notes, *([s] for s in after)]
+    parts = [*(before[kind] for kind in ordered)]
+    if notes:
+        parts.append(notes)
+    parts.extend([s] for s in after)
+    return parts
 
 
 def split_mixed_chords(groups: list[SymbolChord]) -> list[SymbolChord]:

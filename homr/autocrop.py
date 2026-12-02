@@ -82,11 +82,11 @@ def autocrop_with_offset(img: NDArray) -> tuple[NDArray, tuple[int, int]]:
     """
     # convert to grayscale
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    hist = cv2.calcHist([img], [0], None, [256], [0, 256])
+    hist = cv2.calcHist([gray], [0], None, [256], [0, 256])
     dominant_color_gray_scale = int(np.argmax(hist.flatten()))
 
     # threshold
-    thresh = cv2.threshold(gray, dominant_color_gray_scale - 30, 255, cv2.THRESH_BINARY)[1]
+    thresh = cv2.threshold(gray, max(0, dominant_color_gray_scale - 30), 255, cv2.THRESH_BINARY)[1]
 
     # apply morphology
     kernel = np.ones((7, 7), np.uint8)

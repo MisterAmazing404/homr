@@ -666,7 +666,7 @@ def _remove_duplicated_piches(chord: list[EncodedSymbol]) -> list[EncodedSymbol]
         key = symbol.pitch + " " + symbol.position
         if key in by_pitch:
             if symbol.get_duration().fraction > by_pitch[key].get_duration().fraction:
-                by_pitch[symbol.pitch] = symbol
+                by_pitch[key] = symbol
         else:
             by_pitch[key] = symbol
             order_of_appearance.append(key)
@@ -691,7 +691,7 @@ def _group_into_chords(symbols: list[EncodedSymbol]) -> list[list[EncodedSymbol]
 def _flatten_chords(chords: list[list[EncodedSymbol]]) -> list[EncodedSymbol]:
     result = []
     for chord in chords:
-        if len(chords) == 0:
+        if len(chord) == 0:
             continue
         is_in_chord = False
         for symbol in chord:
@@ -753,11 +753,20 @@ def _fix_over_eager_tuplets(chords: list[list[EncodedSymbol]]) -> list[list[Enco
     mean = _get_typical_duration_of_measures(measures)
     result = []
     for i, measure in enumerate(measures):
-        if _get_duration_of_measure(measure) < mean:
-            eprint("Removing tuplets from measure #", i + 1)
-            result.append(_remove_tuplets(measure))
-        else:
-            result.append(measure)
+        orig_duration = _get_duration_of_measure(measure)
+        has_tuplet = any(s.is_tuplet() for c in measure for s in c)
+        if has_tuplet and orig_duration < mean:
+            stripped = _remove_tuplets(measure)
+            stripped_duration = _get_duration_of_measure(stripped)
+            # Only strip tuplets if doing so actually brings the measure closer to typical length
+            # (leaves pickup/incomplete measures without excess tuplet inflation alone).
+            if abs(stripped_duration - mean) <= abs(orig_duration - mean) and not (
+                i == 0 and orig_duration <= mean * Fraction(1, 2)
+            ):
+                eprint("Removing tuplets from measure #", i + 1)
+                result.append(stripped)
+                continue
+        result.append(measure)
     return _flatten_measures(result)
 
 
@@ -768,29 +777,36 @@ def _only_keep_lower_staff_if_there_is_a_clef(
     Decided per staff line, as a voice can join single staffs and grand staffs.
     """
     has_lower_clef = False
+    seen_note = False
     line_start = 0
+    collapsed = 0
     all_results = []
     for i, chord in enumerate(chords):
         if any(symbol.rhythm == "newline" for symbol in chord):
             has_lower_clef = False
+            seen_note = False
             line_start = i + 1
         result = []
         for symbol in chord:
             if has_lower_clef:
                 result.append(symbol)
             elif (
-                i - line_start < 5  # noqa: PLR2004
+                (i - line_start < 5 or not seen_note)  # noqa: PLR2004
                 and symbol.rhythm.startswith("clef")
                 and is_lower_position(symbol.position)
             ):
                 has_lower_clef = True
                 result.append(symbol)
             else:
-                result.append(symbol.to_upper_position())
+                converted = symbol.to_upper_position()
+                if converted.position != symbol.position:
+                    collapsed += 1
+                result.append(converted)
+        if any(symbol.rhythm.startswith(("note", "rest")) for symbol in chord):
+            seen_note = True
         all_results.append(result)
-    delta = len(chords) - len(all_results)
-    if delta > 0:
-        eprint("Removed", delta, "results as there was no matching clef")
+    if collapsed > 0:
+        eprint("Collapsed", collapsed, "lower-staff symbols as there was no matching clef")
     return all_results
 
 

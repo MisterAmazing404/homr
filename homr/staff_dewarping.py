@@ -182,7 +182,7 @@ class PiecewiseAffineTransform:
 
         return point
 
-    def warp_image(self, image: NDArray, fill_color: int = 1, order: int = 1) -> NDArray:
+    def warp_image(self, image: NDArray, fill_color: int = 255, order: int = 1) -> NDArray:
         """Warp an image using the piecewise affine transformation"""
         if (
             self.triangulation is None
@@ -215,8 +215,15 @@ class PiecewiseAffineTransform:
             if src_rect[2] <= 0 or src_rect[3] <= 0 or dst_rect[2] <= 0 or dst_rect[3] <= 0:
                 continue
 
+            sx0 = max(0, src_rect[0])
+            sy0 = max(0, src_rect[1])
+            sx1 = min(width, src_rect[0] + src_rect[2])
+            sy1 = min(height, src_rect[1] + src_rect[3])
+            if sx1 <= sx0 or sy1 <= sy0:
+                continue
+
             # Offset triangles to bounding rectangle origin
-            src_tri_cropped = src_tri - np.array([src_rect[0], src_rect[1]], dtype=np.float32)
+            src_tri_cropped = src_tri - np.array([sx0, sy0], dtype=np.float32)
             dst_tri_cropped = dst_tri - np.array([dst_rect[0], dst_rect[1]], dtype=np.float32)
 
             if self._is_degenerate_triangle(src_tri_cropped) or self._is_degenerate_triangle(
@@ -229,14 +236,17 @@ class PiecewiseAffineTransform:
             except cv2.error:
                 continue
 
-            src_cropped = image[
-                src_rect[1] : src_rect[1] + src_rect[3], src_rect[0] : src_rect[0] + src_rect[2]
-            ]
+            src_cropped = image[sy0:sy1, sx0:sx1]
 
             if src_cropped.size == 0:
                 continue
 
-            interpolation = cv2.INTER_NEAREST if order == 0 else cv2.INTER_LINEAR
+            if order == 0:
+                interpolation = cv2.INTER_NEAREST
+            elif order == 3:
+                interpolation = cv2.INTER_CUBIC
+            else:
+                interpolation = cv2.INTER_LINEAR
             dst_cropped = cv2.warpAffine(
                 src_cropped,
                 warp_mat,
@@ -291,7 +301,7 @@ class StaffDewarping:
     def __init__(self, tform: PiecewiseAffineTransform | None) -> None:
         self.tform = tform
 
-    def dewarp(self, image: NDArray, fill_color: int = 1, order: int = 1) -> NDArray:
+    def dewarp(self, image: NDArray, fill_color: int = 255, order: int = 1) -> NDArray:
         if self.tform is None:
             return image
         return self.tform.warp_image(image, fill_color, order)

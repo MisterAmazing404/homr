@@ -491,16 +491,13 @@ def resample_staff_segment(  # noqa: C901
         axis_center = [
             line.get_center_extrapolated(x) if line is not None else None for line in lines
         ]
-        center_values = [center for center in axis_center if center is not None]
-        incomplete = all(center is None for center in axis_center)
-        if incomplete:
+        present = [(idx, center) for idx, center in enumerate(axis_center) if center is not None]
+        if not present:
             continue
-        deltas = np.diff(center_values)
-        non_parallel = [delta < 0.5 * anchor.average_unit_size for delta in deltas]
-        for i, invalid in enumerate(non_parallel):
-            if invalid:
-                axis_center[i] = None
-                axis_center[i + 1] = None
+        for (idx_a, y_a), (idx_b, y_b) in zip(present, present[1:], strict=False):
+            if y_b - y_a < 0.5 * anchor.average_unit_size:
+                axis_center[idx_a] = None
+                axis_center[idx_b] = None
 
         for i, previous_y in enumerate(previous_point.y):
             center_value = axis_center[i]
@@ -544,8 +541,10 @@ def resample_staff(staff: RawStaff) -> Staff:
         )
         if i < len(anchors_left_to_right) - 1:
             to_right = range(
-                int(anchor.symbol.center[0]),
-                int((anchor.symbol.center[0] + anchors_left_to_right[i + 1].symbol.center[0]) / 2),
+                round_to_density(anchor.symbol.center[0]),
+                round_to_density(
+                    (anchor.symbol.center[0] + anchors_left_to_right[i + 1].symbol.center[0]) / 2
+                ),
                 staff_density,
             )
         else:
@@ -871,27 +870,27 @@ def break_wide_fragments(
     """
     result = []
     for fragment in fragments:
-        remaining_fragment = fragment
-        while remaining_fragment.size[0] > limit:
-            min_x = min([c[0][0] for c in remaining_fragment.contours])
-            contours_left = [c for c in remaining_fragment.contours if c[0][0] < min_x + limit]
-            contours_right = [c for c in remaining_fragment.contours if c[0][0] >= min_x + limit]
-            # sort by x
-            contours_left = sorted(contours_left, key=lambda c: c[0][0])
-            contours_right = sorted(contours_right, key=lambda c: c[0][0])
-            if len(contours_left) == 0 or len(contours_right) == 0:
+        if fragment.size[0] <= limit:
+            result.append(fragment)
+            continue
+        remaining = sorted(fragment.contours, key=lambda c: c[0][0])
+        prev_last = None
+        while remaining:
+            min_x = remaining[0][0][0]
+            contours_left = [c for c in remaining if c[0][0] < min_x + limit]
+            contours_right = [c for c in remaining if c[0][0] >= min_x + limit]
+            if not contours_left or not contours_right:
+                piece = ([prev_last] if prev_last is not None else []) + remaining
+                result.append(create_rotated_bounding_box(np.array(piece), fragment.debug_id))
                 break
-            # Make sure that the contours remain connected by adding
-            # the first point of the right side to the left side and vice versa
-            contours_left.append(contours_right[0])
-            contours_right.append(contours_left[-1])
-            result.append(
-                create_rotated_bounding_box(np.array(contours_left), remaining_fragment.debug_id)
+            piece_left = (
+                ([prev_last] if prev_last is not None else [])
+                + contours_left
+                + [contours_right[0]]
             )
-            remaining_fragment = create_rotated_bounding_box(
-                np.array(contours_right), remaining_fragment.debug_id
-            )
-        result.append(remaining_fragment)
+            result.append(create_rotated_bounding_box(np.array(piece_left), fragment.debug_id))
+            prev_last = contours_left[-1]
+            remaining = contours_right
     return result
 
 

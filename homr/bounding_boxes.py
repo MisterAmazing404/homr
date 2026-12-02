@@ -409,8 +409,11 @@ def create_lines(
         x1, y1, x2, y2 = line[0]
         contour = np.array([[x1, y1], [x2, y2]])
         box = cv2.minAreaRect(contour)
-        if box[1][0] > box[1][1]:
-            boxes.append(RotatedBoundingBox(box, contour, debug_id=i))
+        if not _has_box_valid_size(box):
+            continue
+        rotated = RotatedBoundingBox(box, contour, debug_id=i)
+        if rotated.size[0] > rotated.size[1]:
+            boxes.append(rotated)
     if skip_merging:
         return boxes
     return _get_box_for_whole_group(merge_overlaying_bounding_boxes(boxes))

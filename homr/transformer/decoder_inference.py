@@ -6,7 +6,7 @@ import onnxruntime as ort
 from homr.onnx_providers import gpu_providers
 from homr.simple_logging import eprint
 from homr.transformer.configs import Config
-from homr.transformer.vocabulary import EncodedSymbol
+from homr.transformer.vocabulary import EncodedSymbol, has_rhythm_symbol_a_position, nonote
 from homr.type_definitions import NDArray
 
 
@@ -107,7 +107,9 @@ class ScoreDecoder:
             outputs = self.io_binding.get_outputs()
             cache = outputs[7:]
 
-            # Greedy decoding: pick the highest logit directly for each output
+            # Greedy decoding with syntactic validity masking:
+            # 1) Never emit PAD or BOS as a rhythm symbol (prevents empty detokenize IndexError).
+            # 2) Enforce the vocabulary's nonote invariant between rhythm and secondary branches.
             rhythmsp = outputs[0].numpy()
             pitchsp = outputs[1].numpy()
             liftsp = outputs[2].numpy()
@@ -116,22 +118,49 @@ class ScoreDecoder:
             slursp = outputs[5].numpy()
             attention = outputs[6].numpy()
 
-            rhythm_sample = np.array([[rhythmsp[:, -1, :].argmax()]])
-            pitch_sample = np.array([[pitchsp[:, -1, :].argmax()]])
-            lift_sample = np.array([[liftsp[:, -1, :].argmax()]])
-            articulation_sample = np.array([[articulationsp[:, -1, :].argmax()]])
-            slur_sample = np.array([[slursp[:, -1, :].argmax()]])
-            position_sample = np.array([[positionsp[:, -1, :].argmax()]])
-
-            lift_token = detokenize(lift_sample, self.inv_lift_vocab)
-            pitch_token = detokenize(pitch_sample, self.inv_pitch_vocab)
-            rhythm_token = detokenize(rhythm_sample, self.inv_rhythm_vocab)
-            articulation_token = detokenize(articulation_sample, self.inv_articulation_vocab)
-            slur_token = detokenize(slur_sample, self.inv_slur_vocab)
-            position_token = detokenize(position_sample, self.inv_position_vocab)
-
+            rhythm_logits = rhythmsp[:, -1, :].copy()
+            rhythm_logits[:, self.config.pad_token] = -np.inf
+            rhythm_logits[:, self.config.bos_token] = -np.inf
+            rhythm_sample = np.array([[rhythm_logits.argmax()]])
             if rhythm_sample[0][0] == self.eos_token:
                 break
+
+            rhythm_token = detokenize(rhythm_sample, self.inv_rhythm_vocab)
+            if not rhythm_token:
+                continue
+
+            if has_rhythm_symbol_a_position(rhythm_token[0]):
+                pitch_logits = pitchsp[:, -1, :].copy()
+                lift_logits = liftsp[:, -1, :].copy()
+                art_logits = articulationsp[:, -1, :].copy()
+                slur_logits = slursp[:, -1, :].copy()
+                pos_logits = positionsp[:, -1, :].copy()
+                nonote_idx = self.config.nonote_token
+                pitch_logits[:, nonote_idx] = -np.inf
+                lift_logits[:, nonote_idx] = -np.inf
+                art_logits[:, nonote_idx] = -np.inf
+                slur_logits[:, nonote_idx] = -np.inf
+                pos_logits[:, nonote_idx] = -np.inf
+                pitch_sample = np.array([[pitch_logits.argmax()]])
+                lift_sample = np.array([[lift_logits.argmax()]])
+                articulation_sample = np.array([[art_logits.argmax()]])
+                slur_sample = np.array([[slur_logits.argmax()]])
+                position_sample = np.array([[pos_logits.argmax()]])
+            else:
+                nonote_sample = np.array([[self.config.nonote_token]])
+                pitch_sample = nonote_sample
+                lift_sample = nonote_sample
+                articulation_sample = nonote_sample
+                slur_sample = nonote_sample
+                position_sample = nonote_sample
+
+            lift_token = detokenize(lift_sample, self.inv_lift_vocab) or [nonote]
+            pitch_token = detokenize(pitch_sample, self.inv_pitch_vocab) or [nonote]
+            articulation_token = detokenize(articulation_sample, self.inv_articulation_vocab) or [
+                nonote
+            ]
+            slur_token = detokenize(slur_sample, self.inv_slur_vocab) or [nonote]
+            position_token = detokenize(position_sample, self.inv_position_vocab) or [nonote]
 
             symbol_confidence = _confidence(
                 rhythmsp[:, -1, :], pitchsp[:, -1, :], rhythm_token[0], pitch_token[0]
@@ -207,7 +236,7 @@ def _confidence(
 
 def detokenize(tokens: NDArray, vocab: dict[int, str]) -> list[str]:
     toks = [vocab[tok.item()] for tok in tokens]
-    toks = [t for t in toks if t not in ("[BOS]", "[EOS]", "[PAD]")]
+    toks = [t for t in toks if t not in ("BOS", "EOS", "PAD", "[BOS]", "[EOS]", "[PAD]")]
     return toks
 
 

@@ -150,7 +150,7 @@ def prepare_staff_image(
     top_left = top_left / scaling_factor
     staff = _dewarp_staff(staff, None, top_left, scaling_factor)
     dewarp = dewarp_staff_image(staff_image, staff, index, debug)
-    staff_image = dewarp.dewarp(staff_image)
+    staff_image = dewarp.dewarp(staff_image, fill_color=255)
     staff_image, top_left = crop_image_and_return_new_top(staff_image, *region_step2)
     undo_crop2 = undo_crop(*top_left)
     scaling_factor = 1

@@ -227,12 +227,16 @@ class Clef(SymbolOnStaff):
 
 class StaffPoint:
     def __init__(self, x: float, y: list[float], angle: float):
-        if len(y) % constants.number_of_lines_on_a_staff != 0:
+        step = constants.number_of_lines_on_a_staff
+        if len(y) % step != 0 or len(y) == 0:
             raise Exception("A staff must consist of 5, 10, ... lines")
         self.x = x
         self.y = y
         self.angle = angle
-        self.average_unit_size = np.mean(np.diff(y))
+        # Average inter-line diffs within each 5-line staff so a grand staff's inter-staff gap
+        # does not inflate average_unit_size.
+        diffs = [d for s in range(0, len(y), step) for d in np.diff(y[s : s + step])]
+        self.average_unit_size = float(np.mean(diffs))
 
     def merge(self, other: "StaffPoint") -> "StaffPoint":
         if abs(self.x - other.x) > 1e-3:
@@ -267,6 +271,8 @@ class StaffPoint:
 
 class Staff(DebugDrawable):
     def __init__(self, grid: list[StaffPoint]):
+        if not grid:
+            raise ValueError("Staff grid must not be empty")
         self.grid = grid
         self.min_x = grid[0].x
         self.max_x = grid[-1].x

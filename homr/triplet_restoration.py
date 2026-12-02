@@ -60,15 +60,20 @@ def _as_triplet(symbol: EncodedSymbol) -> EncodedSymbol:
     return result
 
 
-def _split_into_measures(symbols: list[EncodedSymbol]) -> list[Measure]:
+def _split_into_measures(symbols: list[EncodedSymbol]) -> list[tuple[Measure, str | None]]:
     index_of = {id(symbol): i for i, symbol in enumerate(symbols)}
-    measures: list[Measure] = [[]]
+    current_denominator: str | None = None
+    measures: list[tuple[Measure, str | None]] = [([], current_denominator)]
     for chord in sort_token_chords(symbols):
         rhythm = chord[0].rhythm
-        if "barline" in rhythm or "repeat" in rhythm:
-            measures.append([])
+        if rhythm.startswith("timeSignature/"):
+            current_denominator = rhythm.split("/", 1)[1]
+            if not measures[-1][0]:
+                measures[-1] = ([], current_denominator)
+        elif "barline" in rhythm or "repeat" in rhythm:
+            measures.append(([], current_denominator))
         elif rhythm.startswith(("note", "rest")) and not rhythm.endswith("m"):
-            measures[-1].append(
+            measures[-1][0].append(
                 [
                     (symbol.position, symbol.get_duration().fraction, index_of[id(symbol)])
                     for symbol in chord
@@ -214,7 +219,22 @@ def _add_following_three(
     return longer
 
 
-def _choose_triplets(measure: Measure, symbols: list[EncodedSymbol]) -> list[frozenset[int]]:
+def _is_compound_beat_subdivision(
+    denominator: str | None, measure_length: Fraction, note_value: str
+) -> bool:
+    """In 6/8, 9/8, 12/8 (or /16), three eighths (or sixteenths) are a compound beat."""
+    if denominator == "8" and note_value == "8":
+        beat = Fraction(3, 8)
+    elif denominator == "16" and note_value == "16":
+        beat = Fraction(3, 16)
+    else:
+        return False
+    return measure_length > 0 and measure_length % beat == 0
+
+
+def _choose_triplets(
+    measure: Measure, symbols: list[EncodedSymbol], denominator: str | None = None
+) -> list[frozenset[int]]:
     """
     Takes threes as triplets, the most helpful first, as long as each of them
     leaves fewer places in the measure where a voice does not carry on.
@@ -222,9 +242,16 @@ def _choose_triplets(measure: Measure, symbols: list[EncodedSymbol]) -> list[fro
     chosen: list[frozenset[int]] = []
     triplets: frozenset[int] = frozenset()
     breaks = _count_breaks(measure)
-    if breaks[0] == 0 or _get_length(measure) > _MAX_MEASURE_LENGTH:
+    measure_length = _get_length(measure)
+    if breaks[0] == 0 or measure_length > _MAX_MEASURE_LENGTH:
         return []
-    threes = _find_threes(measure, symbols)
+    threes = [
+        (indices, off_beat)
+        for indices, off_beat in _find_threes(measure, symbols)
+        if not _is_compound_beat_subdivision(
+            denominator, measure_length, _note_value(symbols, indices)
+        )
+    ]
     while True:
         trials = [
             (_count_breaks(measure, triplets | indices), off_beat, sorted(indices), indices)
@@ -257,7 +284,9 @@ def restore_unmarked_triplets(symbols: list[EncodedSymbol]) -> list[EncodedSymbo
     which were read as plain notes restored.
     """
     measures = _split_into_measures(symbols)
-    chosen = [_choose_triplets(measure, symbols) for measure in measures]
+    chosen = [
+        _choose_triplets(measure, symbols, denominator) for measure, denominator in measures
+    ]
     shown = _count_by_note_value(symbols, chosen)
     triplets = {
         index

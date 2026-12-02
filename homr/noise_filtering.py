@@ -8,16 +8,18 @@ from homr.simple_logging import eprint
 from homr.type_definitions import NDArray
 
 
-def estimate_noise(gray: NDArray) -> int:
+def estimate_noise(gray: NDArray) -> float:
     H, W = gray.shape
+    if H == 0 or W == 0:
+        return 0.0
     M = np.array([[1, -2, 1], [-2, 4, -2], [1, -2, 1]])
-    sigma = np.sum(np.sum(np.absolute(cv2.filter2D(gray, cv2.CV_64F, M)))) / (H * W)
+    sigma = float(np.sum(np.sum(np.absolute(cv2.filter2D(gray, cv2.CV_64F, M)))) / (H * W))
     return sigma
 
 
 def create_noise_grid(gray: NDArray, debug: Debug) -> NDArray | None:
     imgheight, imgwidth = gray.shape
-    M, N = imgheight // 20, imgwidth // 20
+    M, N = max(1, imgheight // 20), max(1, imgwidth // 20)
 
     debug_image = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
     mask = np.zeros(gray.shape, dtype=np.uint8)
@@ -33,7 +35,7 @@ def create_noise_grid(gray: NDArray, debug: Debug) -> NDArray | None:
 
 def create_grid(gray: NDArray, M: int, N: int) -> NDArray:
     imgheight, imgwidth = gray.shape
-    grid = np.zeros([int(np.ceil(imgheight / M)), int(np.ceil(imgwidth / N))], dtype=np.uint8)
+    grid = np.zeros([int(np.ceil(imgheight / M)), int(np.ceil(imgwidth / N))], dtype=np.float32)
 
     for i, y1 in enumerate(range(0, imgheight, M)):
         for j, x1 in enumerate(range(0, imgwidth, N)):

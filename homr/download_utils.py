@@ -23,6 +23,7 @@ def download_file(url: str, filename: str) -> None:
 
 def _download_file(url: str, filename: str) -> None:
     response = requests.get(url, stream=True, timeout=5)
+    response.raise_for_status()
     total = int(response.headers.get("content-length", 0))
     totalMb = round(total / 1024 / 1024)
     last_percent = -1

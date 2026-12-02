@@ -61,3 +61,14 @@ class TestAutocrop(unittest.TestCase):
         self.assertEqual(700, y + cropped.shape[0])  # Bottom kept
         line_in_shadow = cropped[600 - y, 40 - x : 380 - x].mean(axis=1)
         self.assertTrue((line_in_shadow < 80).all())
+
+    def test_warm_yellowed_paper_does_not_invert_threshold(self) -> None:
+        # Blue channel is very low (< 30), while paper luminance (gray) is bright (> 150)
+        page = np.zeros((600, 400, 3), dtype=np.uint8)
+        page[:] = (10, 210, 240)
+        page[100:500:20, 50:350] = 0
+
+        cropped, offset = autocrop_with_offset(page)
+
+        self.assertEqual(page.shape, cropped.shape)
+        self.assertEqual((0, 0), offset)

@@ -104,8 +104,17 @@ def get_predictions(
         use_cache=enable_cache,
         use_gpu_inference=segnet_use_gpu,
     )
-    original_image = cv2.resize(original, (result.staff.shape[1], result.staff.shape[0]))
-    preprocessed_image = cv2.resize(preprocessed, (result.staff.shape[1], result.staff.shape[0]))
+    target_hw = (result.staff.shape[1], result.staff.shape[0])
+    original_image = (
+        original
+        if original.shape[:2] == result.staff.shape[:2]
+        else cv2.resize(original, target_hw)
+    )
+    preprocessed_image = (
+        preprocessed
+        if preprocessed.shape[:2] == result.staff.shape[:2]
+        else cv2.resize(preprocessed, target_hw)
+    )
     return InputPredictions(
         original=original_image,
         preprocessed=preprocessed_image,
