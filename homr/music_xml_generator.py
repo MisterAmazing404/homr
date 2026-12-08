@@ -38,6 +38,7 @@ class ConversionState:
         # Octaves between written and sounding pitch per staff, from octave clefs and shifts
         self.clef_octaves: dict[int, int] = {}
         self.shift_octaves: dict[int, int] = {}
+        self.octave_shifts = True
 
     def sounding_pitch(self, written_pitch: str, staff: int) -> str:
         octaves = self.clef_octaves.get(staff, 0) + self.shift_octaves.get(staff, 0)
@@ -114,7 +115,11 @@ class XmlGeneratorArguments:
         image_positions: bool = True,
         on_bar_split: Callable[[EncodedSymbol, list[EncodedSymbol], list[EncodedSymbol]], None]
         | None = None,
+        octave_shifts: bool = True,
     ):
+        # False leaves every note where it is printed: an 8va or 8vb the model reads moves
+        # nothing and is not written. For callers that lay the notes over the page.
+        self.octave_shifts = octave_shifts
         # Write each note's position on the input image as a comment. Odyssey reads the
         # positions from its payload instead (homr.odyssey_payload) and turns this off.
         self.image_positions = image_positions
@@ -310,6 +315,7 @@ def build_measures(
     inherited_length = _time_signature_length(inherited_time)
     division, nominators = find_division_and_time_signature_nominators(groups, inherited_length)
     state = ConversionState(division, nominators[0], args.image_positions)
+    state.octave_shifts = args.octave_shifts
     # Without a printed time signature at its start, a page continues in the previous
     # page's one: the model reads only the beat type, so an estimate from the measure
     # lengths can't tell 2/2 from 4/4, and would bring a time change at every page.
@@ -456,7 +462,8 @@ def build_measures(
         ):
             for marking in group.symbols:
                 if marking.rhythm.startswith("octaveShift"):
-                    build_octave_shift(marking, current_measure, state)
+                    if state.octave_shifts:
+                        build_octave_shift(marking, current_measure, state)
                 else:
                     build_dynamic(marking, current_measure)
         else:

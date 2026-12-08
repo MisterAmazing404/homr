@@ -178,7 +178,10 @@ def run_page(
         slot_is_grandstaff=tuple(slot_is_grandstaff) if slots is not None and slot_is_grandstaff else None,
     )
     xml = generate_xml(
-        XmlGeneratorArguments(False, None, None, image_positions=False, on_bar_split=context.place_split_barline),
+        # Odyssey draws the notes over the scan, so they stay where they are printed (and the model
+        # has read an 8va where none is printed, lifting the rest of the line)
+        XmlGeneratorArguments(False, None, None, image_positions=False, on_bar_split=context.place_split_barline,
+                              octave_shifts=False),
         voices,
         "",
         inherited_times,
