@@ -298,6 +298,21 @@ def _arms(darkness: NDArray, unit: float) -> list[_Arm]:
     return arms
 
 
+def _remove_letters(darkness: NDArray, unit: float) -> None:
+    """
+    Take the dynamics beside a hairpin out of the strip (in place). A "p" a few pixels from the
+    apex joins its strokes once the ridges are closed up, and then neither arm fits a line. A
+    letter is a solid little blob; a hairpin's box is nearly empty.
+    """
+    count, labels, stats, _ = cv2.connectedComponentsWithStats((darkness > 0.3).astype(np.uint8), connectivity=8)
+    letters = np.zeros(darkness.shape, dtype=np.uint8)
+    for c in range(1, count):
+        _x, _y, w, h, area = stats[c]
+        if h >= 0.85 * unit and w <= 7 * unit and area > 0.24 * w * h:
+            letters[labels == c] = 1
+    darkness[cv2.dilate(letters, np.ones((3, 3), np.uint8)) > 0] = 0.0
+
+
 def find_hairpins(
     page: PageInk, line_ys: list[float], unit: float, x_min: float, x_max: float
 ) -> list[dict]:
@@ -326,6 +341,7 @@ def find_hairpins(
         if stats[c][2] >= 0.85 * (x_max - x_min):
             darkness[cv2.dilate((labels == c).astype(np.uint8), np.ones((side, 1), np.uint8)) > 0] = 0.0
     darkness[claimed] = 0.0
+    _remove_letters(darkness, u)
     arms = _arms(darkness, u)
     # every two arms that make a hairpin, the best matched first: a hairpin's arms start and end
     # together, so a stray line that only partly overlaps an arm loses to the arm's real partner
@@ -371,6 +387,13 @@ def _pair(a: _Arm, b: _Arm, u: float) -> dict | None:
         return None  # they cross inside the span: an X, not a wedge
     kind = "crescendo" if gap_left < gap_right else "diminuendo"
     closed = 0.45 * u
+    # the strokes run into one another before the point, so they are traced a little short of it:
+    # the point is where their lines cross, if that is close by
+    apex = left + (b.y_at(left) - a.y_at(left)) / (a.slope - b.slope)
+    if kind == "crescendo" and left - 2.5 * u <= apex < left:
+        left, gap_left = apex, 0.0
+    elif kind == "diminuendo" and right < apex <= right + 2.5 * u:
+        right, gap_right = apex, 0.0
     return {
         "type": kind,
         "x0": float(left),
