@@ -1,5 +1,6 @@
 import itertools
 import math
+from collections.abc import Callable
 
 import cv2
 import numpy as np
@@ -352,6 +353,7 @@ def parse_staffs(
     odyssey: OdysseyContext | None = None,
     slots: list[tuple[int, ...]] | None = None,
     slot_is_grandstaff: tuple[bool, ...] | None = None,
+    on_staff: Callable[[int, int], None] | None = None,
 ) -> list[list[EncodedSymbol]]:
     """
     Dewarps each staff and then runs it through an algorithm which extracts
@@ -385,6 +387,7 @@ def parse_staffs(
     i = 0
     results: dict[tuple[int, int], list[EncodedSymbol]] = {}
     regions = StaffRegions(staffs)
+    to_read = sum(voice in part for voice in range(number_of_voices) for part in parts)
     for voice in range(number_of_voices):
         for staff_index, row in enumerate(staffs):
             if voice not in parts[staff_index]:
@@ -398,6 +401,8 @@ def parse_staffs(
                 debug, i, staff, image, regions, config, page_to_input_image
             )
             i += 1
+            if on_staff is not None:
+                on_staff(i, to_read)
             if len(result_staff) == 0:
                 eprint("Skipping empty staff", i - 1)
                 continue

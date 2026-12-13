@@ -7,6 +7,7 @@ JSON-serialisable dict described in homr.odyssey_payload.
 """
 
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 
 import cv2
 from dataclasses import dataclass
@@ -128,6 +129,7 @@ def run_page(
     inherited_times: list[TimeSignature | None] | None = None,
     assignment: PageAssignment | None = None,
     slot_is_grandstaff: list[bool] | None = None,
+    on_progress: Callable[[float], None] | None = None,
 ) -> PageResult:
     """
     The full read of one page, on the staffs detect_layout saved to staves_path: staffs are
@@ -137,6 +139,9 @@ def run_page(
     """
     config = _processing_config()
     page = homr_main.read_page_symbols(image_path, config)
+    # how far through the page: segmentation is about the first fifth, then the staffs one by one
+    if on_progress is not None:
+        on_progress(0.2)
     saved = load_precise_staff_positions(
         staves_path, invert(page.to_input_image), page.input_shape
     )
@@ -176,6 +181,7 @@ def run_page(
         odyssey=context,
         slots=slots,
         slot_is_grandstaff=tuple(slot_is_grandstaff) if slots is not None and slot_is_grandstaff else None,
+        on_staff=None if on_progress is None else lambda done, total: on_progress(0.2 + 0.75 * done / total),
     )
     xml = generate_xml(
         # Odyssey draws the notes over the scan, so they stay where they are printed (and the model
