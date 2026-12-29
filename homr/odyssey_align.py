@@ -16,8 +16,14 @@ import numpy as np
 from homr.bounding_boxes import RotatedBoundingBox
 from homr.model import Note, Staff
 from homr.odyssey_boxes import Box, box_of_detection, box_to_json
-from homr.odyssey_glyphs import PageInk, find_rest_candidates, rest_fits, rest_kind
-from homr.odyssey_glyphs import find_hairpins as find_page_hairpins
+from homr.odyssey_glyphs import (
+    PageInk,
+    find_hairpins_with_mask,
+    find_rest_candidates,
+    rest_fits,
+    rest_kind,
+    verify_chord_accents,
+)
 from homr.point_mapping import PointMapping
 from homr.transformer.vocabulary import EncodedSymbol, empty, nonote
 from homr.type_definitions import NDArray
@@ -292,8 +298,11 @@ class OdysseyContext:
             self._snap_bars(half_symbols, geometry)
             self._snap_rests(half_symbols, geometry)
             if self.page is not None:
-                geometry.hairpins = find_page_hairpins(
+                geometry.hairpins, hairpin_ink = find_hairpins_with_mask(
                     self.page, geometry.line_ys, geometry.unit, geometry.x_min, geometry.x_max
+                )
+                verify_chord_accents(
+                    self.page, chords_of(half_symbols, symbols), geometry.line_ys, geometry.unit, hairpin_ink
                 )
             elif self.ink is not None:
                 geometry.hairpins = find_hairpins(self.ink, geometry)

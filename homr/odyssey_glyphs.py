@@ -1,4 +1,4 @@
-"""Odyssey additions: find rests and hairpins with the help of Homr's own segmentation.
+"""Odyssey additions: find rests and hairpins, and check accents, with the help of Homr's own segmentation.
 
 What Homr knows. Its segmentation network (homr/segmentation) labels five things: stems and
 barlines, noteheads, clefs/keys/accidentals, staff lines, and brackets (`InputPredictions.symbols`
@@ -15,6 +15,8 @@ a staff is a hairpin candidate.
 
 `find_rest_candidates` and `find_hairpins` use it. The rests are then given to the transformer's
 rest tokens by the same monotonic alignment used for noteheads (`odyssey_align.align`).
+`verify_chord_accents` looks for the printed mark of every accent and marcato the transformer read
+and drops the ones the page doesn't show.
 """
 
 from dataclasses import dataclass
@@ -22,6 +24,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from homr.transformer.vocabulary import EncodedSymbol, _split_articulations
 from homr.type_definitions import NDArray
 
 # Printed size of each rest in staff spaces (width, height), measured on engraved and scanned pages.
@@ -324,12 +327,21 @@ def find_hairpins(
     parallel to nothing: none of them pair into a wedge. `open_start`/`open_end` say which end
     is not closed (a hairpin cut by a system break has an open end where it was cut).
     """
+    wedges, _mask = find_hairpins_with_mask(page, line_ys, unit, x_min, x_max)
+    return wedges
+
+
+def find_hairpins_with_mask(
+    page: PageInk, line_ys: list[float], unit: float, x_min: float, x_max: float
+) -> tuple[list[dict], NDArray]:
+    """Like `find_hairpins`, also returning a boolean mask of confirmed hairpin strokes on the page."""
+    mask = np.zeros(page.shape, dtype=bool)
     u = unit
     top = int(line_ys[-1] + 0.35 * u)
     bottom = min(int(line_ys[-1] + 7 * u), page.shape[0])
     x0, x1 = int(max(x_min - u, 0)), int(min(x_max + u, page.shape[1]))
     if bottom - top < 2 * u or x1 - x0 < 6 * u:
-        return []
+        return [], mask
     darkness = page.darkness[top:bottom, x0:x1].copy()
     claimed = cv2.dilate(page.homr[top:bottom, x0:x1].astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
     # The staff lines of the next staff run through this strip. Homr's staff mask also marks pieces
@@ -337,8 +349,10 @@ def find_hairpins(
     side = max(3, int(0.6 * u) | 1)  # the line, and the blur and skew around it
     strip = page.staff[top:bottom, x0:x1].astype(np.uint8)
     count, labels, stats, _ = cv2.connectedComponentsWithStats(strip, connectivity=8)
+    staff_lines = np.zeros(strip.shape, dtype=np.uint8)
     for c in range(1, count):
         if stats[c][2] >= 0.85 * (x_max - x_min):
+            staff_lines[labels == c] = 1
             darkness[cv2.dilate((labels == c).astype(np.uint8), np.ones((side, 1), np.uint8)) > 0] = 0.0
     darkness[claimed] = 0.0
     _remove_letters(darkness, u)
@@ -356,15 +370,26 @@ def find_hairpins(
             candidates.append((together * min(a.strength, b.strength), i, j, wedge))
     wedges: list[dict] = []
     used: set[int] = set()
+    strip_mask = np.zeros(strip.shape, dtype=np.uint8)
+    thickness = max(5, int(round(0.45 * u)))
     for _score, i, j, wedge in sorted(candidates, key=lambda c: -c[0]):
         if i in used or j in used:
             continue
         used.update((i, j))
+        lx0, lx1 = float(wedge["x0"]), float(wedge["x1"])
+        for arm in (arms[i], arms[j]):
+            p0 = (int(round(lx0)), int(round(arm.y_at(lx0))))
+            p1 = (int(round(lx1)), int(round(arm.y_at(lx1))))
+            cv2.line(strip_mask, p0, p1, 1, thickness)
         wedge["x0"] += x0
         wedge["x1"] += x0
         wedge["y"] += top
         wedges.append(wedge)
-    return sorted(wedges, key=lambda h: h["x0"])
+    if wedges:
+        protect_homr = cv2.dilate(page.homr[top:bottom, x0:x1].astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+        protect_staff = cv2.dilate(staff_lines, np.ones((max(3, int(0.45 * u) | 1), 1), np.uint8)) > 0
+        mask[top:bottom, x0:x1] = (strip_mask > 0) & ~protect_homr & ~protect_staff
+    return sorted(wedges, key=lambda h: h["x0"]), mask
 
 
 def _pair(a: _Arm, b: _Arm, u: float) -> dict | None:
@@ -402,3 +427,121 @@ def _pair(a: _Arm, b: _Arm, u: float) -> dict | None:
         "open_start": bool(kind == "diminuendo" or gap_left > closed),
         "open_end": bool(kind == "crescendo" or gap_right > closed),
     }
+
+
+# -- accents and marcatos
+
+# Strokes of a printed mark in staff spaces: width, height, thickness of the first and second stroke
+_ACCENTS = [(w, h, 0.15, 0.15) for w in (1.3, 1.6, 1.9) for h in (0.6, 0.85, 1.1)]
+_MARCATOS = [
+    (w, h, a, b)
+    for w in (0.65, 0.9, 1.15)
+    for h in (0.75, 1.0, 1.3)
+    for a, b in ((0.15, 0.15), (0.15, 0.35), (0.35, 0.15), (0.35, 0.35))
+]
+# How well the page must match (correlation). Measured on the 685 marks of 25 real pages: a printed accent
+# has 0.7 or more and a printed marcato 0.72, and 0.57 and 0.67 once the page is blurred and noisy. A mark
+# read on a note without one has 0.31 to 0.43.
+_ACCENT_MATCH = 0.52
+_MARCATO_MATCH = 0.6
+_MARK_CONTRAST = 0.05  # of the ink (0 to 1) under a mark; a faint print has 0.15 or more
+_MARK_REACH = 6.5  # staff spaces from the notehead: past a stem and its beam
+
+
+def _chevron(kind: str, shape: tuple[float, float, float, float], unit: float) -> NDArray:
+    """A printed `>` ("accent"), `^` ("up") or `v` ("down"), drawn four times too large and averaged down."""
+    k = 4
+    w, h = int(round(shape[0] * unit)), int(round(shape[1] * unit))
+    pad = max(2, int(round(0.2 * unit)))
+    ends = {
+        "accent": [(0, 0), (w, h / 2), (0, h)],
+        "up": [(0, h), (w / 2, 0), (w, h)],
+        "down": [(0, 0), (w / 2, h), (w, 0)],
+    }[kind]
+    points = [(int((x + pad) * k), int((y + pad) * k)) for x, y in ends]
+    drawn = np.zeros(((h + 2 * pad) * k, (w + 2 * pad) * k), dtype=np.float32)
+    for start, end, thickness in zip(points, points[1:], shape[2:], strict=False):
+        cv2.line(drawn, start, end, 1.0, max(1, int(thickness * unit * k)), cv2.LINE_AA)
+    return cv2.resize(drawn, (w + 2 * pad, h + 2 * pad), interpolation=cv2.INTER_AREA)
+
+
+def _contrast(ink: NDArray, h: int, w: int) -> NDArray:
+    """The standard deviation of the ink in every h by w window, laid out as `cv2.matchTemplate` does."""
+    ink = ink.astype(np.float64)
+    window = {"ddepth": -1, "ksize": (w, h), "anchor": (0, 0), "borderType": cv2.BORDER_CONSTANT}
+    mean, square = cv2.boxFilter(ink, **window), cv2.boxFilter(ink * ink, **window)
+    rows, columns = ink.shape[0] - h + 1, ink.shape[1] - w + 1
+    return np.sqrt(np.maximum(square - mean * mean, 0.0))[:rows, :columns]
+
+
+def _best_match(
+    strips: list[tuple[int, NDArray]], templates: list[NDArray], centre: float, unit: float
+) -> tuple[float, float]:
+    """The best correlation of any template centred within 0.45 staff spaces of column `centre`, and its y."""
+    best = (0.0, 0.0)
+    for top, strip in strips:
+        for template in templates:
+            h, w = template.shape
+            x0 = int(centre - w / 2 - 0.45 * unit)
+            part = strip[:, max(x0, 0) : int(x0 + w + 0.9 * unit) + 1]
+            if part.shape[0] < h or part.shape[1] < w:
+                continue
+            match = np.nan_to_num(cv2.matchTemplate(part, template, cv2.TM_CCOEFF_NORMED), posinf=0.0, neginf=0.0)
+            match[_contrast(part, h, w) < _MARK_CONTRAST] = 0.0  # blank paper correlates with anything
+            row, _column = np.unravel_index(int(match.argmax()), match.shape)
+            score = float(match.max())
+            if score > best[0]:
+                best = (score, float(top + row + h / 2))
+    return best
+
+
+def verify_chord_accents(
+    page: PageInk,
+    chords: list[list[EncodedSymbol]],
+    line_ys: list[float],
+    unit: float,
+    hairpin_mask: NDArray | None = None,
+) -> None:
+    """
+    Drop the accents (`accent`) and marcatos (`accentStrong`) the page doesn't show (in place).
+
+    The transformer has no token for a hairpin or a chord symbol and can read one as an accent, or
+    give a note its neighbour's. So the mark's own shape is looked for above and below the notehead
+    in the page itself. It is matched, not cut out as a piece of ink: a printed mark often touches a
+    slur, a staff line or the notehead. A note whose head was not found keeps what was read.
+    """
+    marked = [
+        (chord, marks)
+        for chord in chords
+        if (marks := {m for s in chord for m in _split_articulations(s.articulation)} & {"accent", "accentStrong"})
+    ]
+    if not marked:
+        return
+    u = max(float(unit), 1.0)
+    accents = [_chevron("accent", shape, u) for shape in _ACCENTS]
+    marcatos = [_chevron(kind, shape, u) for kind in ("up", "down") for shape in _MARCATOS]
+    reach = int(_MARK_REACH * u)
+    for chord, marks in marked:
+        boxes = [s.odyssey_box for s in chord if s.snapped and s.odyssey_box is not None]
+        if not boxes:
+            continue
+        centre = float(np.median([x + w / 2 for x, _y, w, _h in boxes]))
+        head_top, head_bottom = min(b[1] for b in boxes), max(b[1] + b[3] for b in boxes)
+        x0, x1 = max(int(centre - 2.5 * u), 0), int(centre + 2.5 * u) + 1
+        above = max(int(min(head_top - reach, line_ys[0] - 3 * u)), 0), int(head_top + 0.15 * u)
+        below = max(int(head_bottom - 0.15 * u), 0), int(max(head_bottom + reach, line_ys[-1] + 3 * u))
+        strips = []
+        for top, bottom in (above, below):
+            strip = page.darkness[top : max(bottom, top), x0:x1].copy()
+            if hairpin_mask is not None:
+                strip[hairpin_mask[top : max(bottom, top), x0:x1]] = 0.0
+            strips.append((top, strip))
+        accent, accent_y = _best_match(strips, accents, centre - x0, u) if "accent" in marks else (0.0, 0.0)
+        marcato, marcato_y = _best_match(strips, marcatos, centre - x0, u) if "accentStrong" in marks else (0.0, 0.0)
+        shown = {"accent": accent >= _ACCENT_MATCH, "accentStrong": marcato >= _MARCATO_MATCH}
+        if all(shown.values()) and abs(accent_y - marcato_y) < 0.6 * u:  # one printed mark read as both
+            shown["accent" if accent < marcato else "accentStrong"] = False
+        missing = [m for m in marks if not shown[m]]
+        if missing:
+            for s in chord:
+                s.articulation = s.strip_articulations(missing)[1].articulation
